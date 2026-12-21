@@ -60,7 +60,10 @@ Each property is held by the cheapest checker that can hold it, and every checke
   also assert they reached every case they exist for).
 - `cargo kani` — proofs in `#[cfg(kani)] mod proofs` beside the code they prove, for properties
   over every input of a bounded size: the wire reader, framing, handle classification, response
-  code assembly.
+  code assembly. The lockfile holds `zeroize` at 1.9.1 (`cargo update -p zeroize --precise
+  1.9.1` after any `cargo update`): 1.9.2 zeroizes bytes behind an `asm!` barrier on aarch64,
+  which Kani cannot model, and `sequence::proofs::a_hash_state_reads_only_a_state_a_hash_could_reach`
+  reaches it. Drop the hold once Kani models inline assembly or the harness stubs the barrier.
 - `cargo +nightly fuzz run <target>` in `fuzz/` (its own workspace) — `execute` (one command into
   a started TPM), `sequence` (commands, resets and locality changes), `prepared` (the same,
   into a TPM already holding a key, a session and saved contexts), `state` (a state file's

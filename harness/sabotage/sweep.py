@@ -812,8 +812,12 @@ def ran_something(w, out):
     if w.startswith('kani:'):
         return 'VERIFICATION:-' in out
     counts = re.findall(r'test result: \w+\. (\d+) passed; (\d+) failed', out)
+    # A test binary that the filter selected tests in but that died before its summary (a
+    # watchdog's abort) prints `running N tests` and no `test result`.
+    started = re.findall(r'^running (\d+) tests?$', out, re.MULTILINE)
     # A build that fails runs no test at all: that is the sabotage caught at compile time.
-    return 'could not compile' in out or any(int(p) + int(f) > 0 for p, f in counts)
+    return ('could not compile' in out or any(int(p) + int(f) > 0 for p, f in counts)
+            or any(int(n) > 0 for n in started))
 
 
 def run(argv):

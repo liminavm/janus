@@ -681,8 +681,8 @@ SABOTAGES = [
     (
         'a state file of another format is read as this one',
         'src/state.rs',
-        '    if version != VERSION {',
-        '    if false && version != VERSION {',
+        '    if found != version {',
+        '    if false && found != version {',
         'a_damaged_or_foreign_frame_is_refused',
     ),
     (

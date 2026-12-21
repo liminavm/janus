@@ -790,9 +790,9 @@ fn modulus(public: &[u8]) -> Vec<u8> {
     m.to_vec()
 }
 
-fn rsa_public(public: &[u8]) -> rsa::RsaPublicKey {
+fn rsa_public(public: &[u8]) -> rsa::PublicKey {
     let n = rsa::BoxedUint::from_be_slice(&modulus(public), 2048).unwrap();
-    rsa::RsaPublicKey::new(n, rsa::BoxedUint::from(65537u64)).unwrap()
+    rsa::PublicKey::new(n, rsa::BoxedUint::from(65537u64)).unwrap()
 }
 
 /// A NULL `TPMT_TK_HASHCHECK`.

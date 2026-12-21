@@ -245,7 +245,7 @@ fn rem_small(n: &[u8], m: u32) -> u32 {
 }
 
 /// An RSA-2048 private key.
-pub struct RsaPrivate(rsa::RsaPrivateKey);
+pub struct RsaPrivate(rsa::PrivateKey);
 
 impl RsaPrivate {
     /// Draws a key from `drbg` (`CryptRsaGenerateKey`, with janus's own candidate loop): each
@@ -259,12 +259,11 @@ impl RsaPrivate {
         loop {
             let q = rsa_prime(drbg, e);
             let differ = if p > q { &p - &q } else { &q - &p };
-            if differ.bits() <= 100 {
+            if differ.bit_width() <= 100 {
                 continue;
             }
-            let key =
-                rsa::RsaPrivateKey::from_p_q(p.clone(), q, rsa::BoxedUint::from(u64::from(e)))
-                    .expect("two distinct primes, each coprime to e minus one, make a key");
+            let key = rsa::PrivateKey::from_p_q(p.clone(), q, rsa::BoxedUint::from(u64::from(e)))
+                .expect("two distinct primes, each coprime to e minus one, make a key");
             return RsaPrivate(key);
         }
     }
@@ -283,13 +282,13 @@ impl RsaPrivate {
         if !bool::from(r.is_zero()) {
             return None;
         }
-        if q.bits() > 1024 {
+        if q.bit_width() > 1024 {
             return None;
         }
         let q_bytes = Zeroizing::new(q.to_be_bytes());
         let q = rsa::BoxedUint::from_be_slice(&q_bytes[q_bytes.len() - RSA_PRIME_BYTES..], 1024)
             .ok()?;
-        rsa::RsaPrivateKey::from_p_q(p, q, rsa::BoxedUint::from(u64::from(e))).ok().map(RsaPrivate)
+        rsa::PrivateKey::from_p_q(p, q, rsa::BoxedUint::from(u64::from(e))).ok().map(RsaPrivate)
     }
 
     /// The modulus, 256 bytes.

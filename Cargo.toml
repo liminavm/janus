@@ -15,7 +15,7 @@ crypto-primes = { version = "0.7.2", default-features = false }
 hmac = "0.13"
 p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
 rand_core = { version = "0.10.1", default-features = false }
-rsa = { version = "0.10.0-rc.19", default-features = false, features = ["hazmat", "sha2"] }
+rsa = { version = "0.10", default-features = false, features = ["hazmat", "pkcs1v15"] }
 sha2 = "0.11"
 subtle = "2.6"
 zeroize = "1.9"

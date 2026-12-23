@@ -9,8 +9,7 @@
 //! hash because reading one is how a `Hash` is made.
 //!
 //! The canonical-encoding property — reading a value and writing it back reproduces exactly the
-//! bytes that were read — is what the `marshal` fuzz target and the proofs below hold every
-//! type to.
+//! bytes that were read — is what the tests and proofs below hold the generated code to.
 
 use crate::rc::Fmt1;
 use crate::wire::{Buf, Reader, Writer};
@@ -403,7 +402,7 @@ macro_rules! wire_bits {
 }
 
 /// Reads one `T` from `bytes`, returning it with the number of bytes it took.
-#[cfg(any(test, kani, fuzzing))]
+#[cfg(any(test, kani))]
 pub fn read_prefix<T: Unmarshal>(bytes: &[u8]) -> Result<(T, usize), Fmt1> {
     let mut r = Reader::new(bytes);
     let t = T::read(&mut r)?;
@@ -412,7 +411,7 @@ pub fn read_prefix<T: Unmarshal>(bytes: &[u8]) -> Result<(T, usize), Fmt1> {
 
 /// The canonical-encoding property for one type and one input: if `bytes` begins with a valid
 /// `T`, writing that `T` reproduces exactly the bytes it was read from.
-#[cfg(any(test, kani, fuzzing))]
+#[cfg(any(test, kani))]
 pub fn round_trips<T: Unmarshal + Marshal>(bytes: &[u8]) -> bool {
     match read_prefix::<T>(bytes) {
         Ok((t, n)) => {

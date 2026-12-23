@@ -20,11 +20,17 @@ sha2 = "0.11"
 subtle = "2.6"
 zeroize = "1.9"
 
+[features]
+# Lets a platform skip the self-tests or fail them (`Platform::self_tests`), for the tests and the
+# fuzz targets. A program that ships a TPM leaves it off, and its TPM always runs them.
+test-hooks = []
+
 [dev-dependencies]
+# janus itself, so that every way to build its tests turns the feature on and none skips them.
+janus = { path = ".", features = ["test-hooks"] }
 serde_json = "1.0.151"
 
-# `cfg(kani)` gates the proofs `cargo kani` runs; `cfg(fuzzing)`, set by `cargo fuzz`, exposes
-# the internal types to the fuzz targets.
+# `cfg(kani)` gates the proofs `cargo kani` runs.
 [lints.rust]
 unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(fuzzing)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

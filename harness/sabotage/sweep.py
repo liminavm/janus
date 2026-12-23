@@ -12,13 +12,13 @@ Entries match by substring of their name; with none, every entry runs. Every edi
 string replacement that must match once, and all targets are checked before anything builds, so
 a refactor that moves a target fails loudly instead of quietly testing nothing.
 
-A witness is a `cargo test` filter, `wipe:<filter>` for a test of `harness/wipe`, or
-`kani:<harness>` for one Kani proof, named as `cargo kani list` names it
-(`module::proofs::name`). A witness that runs past `WITNESS_TIMEOUT` is killed
-with everything it started and reported as `TIMEOUT`: a sabotage that makes something loop
-forever must not take the sweep, or the host, with it. A witness that runs nothing, a filter
-that matches no test or a harness name Kani does not know, is `NO-WITNESS`, never `RED`: both
-exit non-zero without checking anything.
+A witness is a `cargo test` filter, `wipe:<filter>` for a test of `harness/wipe` (`wipe:--doc` for
+its doctest), or `kani:<harness>` for one Kani proof, named as `cargo kani list` names it
+(`module::proofs::name`). A witness that runs past `WITNESS_TIMEOUT` is killed with everything it
+started and reported as `TIMEOUT`: a sabotage that makes something loop forever must not take the
+sweep, or the host, with it. A witness that runs nothing, a filter that matches no test or a
+harness name Kani does not know, is `NO-WITNESS`, never `RED`: both exit non-zero without
+checking anything.
 """
 
 import os
@@ -612,8 +612,8 @@ SABOTAGES = [
     (
         'a self-test ignores a wrong answer',
         'src/selftest.rs',
-        '                SelfTests::Run => check(*f, v, platform),',
-        '                SelfTests::Run => true,',
+        '    }\n    check(f, v, platform)\n',
+        '    }\n    check(f, v, platform) || true\n',
         'a_wrong_answer_is_the_failure_and_stops_the_testing',
     ),
     (
@@ -923,6 +923,13 @@ SABOTAGES = [
         'EntityHandle::NvIndex(_) => Err(Rc::Fmt1(Fmt1::Handle, Some(At::handle(n)))),',
         'EntityHandle::NvIndex(_) => Ok(None),',
         'a_session_does_not_bind_to_an_nv_index',
+    ),
+    (
+        'a program that ships a TPM may skip its self-tests',
+        'Cargo.toml',
+        'test-hooks = []\n',
+        'test-hooks = []\ndefault = ["test-hooks"]\n',
+        'wipe:--doc',
     ),
 ]
 

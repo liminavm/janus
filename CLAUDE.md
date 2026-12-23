@@ -92,7 +92,8 @@ replay advanced past it, a proof for any new parser, and a sabotage entry for an
 - `REVIEW.md` holds the design review's setup, the risky patterns and the deliberate exceptions. Read
   it before a change to the command boundary or a state format, and record a new exception there.
 - `cargo fmt` follows `rustfmt.toml` (style edition 2024); keep `cargo clippy -- -D warnings`
-  clean.
+  clean, with `--all-targets` and without: the tests build the engine with its `test-hooks`
+  feature, which lets a platform skip or fail the self-tests, and the shipped build has none.
 - The crates.io name `janus` is taken; this crate is not published and limina consumes it by path.
 - Commit as work finishes. Never `git add -A`. Never push without asking.
 

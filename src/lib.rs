@@ -70,13 +70,15 @@ pub trait Platform {
     /// `_TPM_Init`. A reading lower than the one before counts as no time.
     fn now_ms(&mut self) -> u64;
 
-    /// What the next self-test does. A real platform leaves this as it is.
+    /// What the next self-test does.
+    #[cfg(feature = "test-hooks")]
     fn self_tests(&mut self) -> SelfTests {
         SelfTests::Run
     }
 }
 
 /// What a platform has the TPM's self-tests do.
+#[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelfTests {
     /// Run them.

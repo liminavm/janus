@@ -9,6 +9,14 @@
 //! It sees the heap only, not copies left on the stack. One can still reach the heap: a value
 //! moved into a box takes along whatever its unused bytes held, such as those of an enum's
 //! smaller variant, and safe code can neither see nor wipe them.
+//!
+//! janus is built here as a program that ships a TPM builds it, without the `test-hooks`
+//! feature, so this is also where that build is seen to leave a platform no way to skip the
+//! self-tests:
+//!
+//! ```compile_fail,E0432
+//! use janus::SelfTests;
+//! ```
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

@@ -145,13 +145,91 @@ pub fn run_records(tpm: &mut Janus<Fixed>, fail: &Cell<bool>, data: &[u8]) {
     }
 }
 
-/// A ContextLoad of `context`, as one record.
-pub fn context_load_record(context: &[u8]) -> Vec<u8> {
-    let cmd = command(0x8001, 0x161, context);
+/// `cmd` as one record.
+fn record(cmd: &[u8]) -> Vec<u8> {
     let mut r = vec![0xFF];
     r.extend_from_slice(&(cmd.len() as u16).to_be_bytes());
-    r.extend_from_slice(&cmd);
+    r.extend_from_slice(cmd);
     r
+}
+
+/// A ContextLoad of `context`, as one record.
+pub fn context_load_record(context: &[u8]) -> Vec<u8> {
+    record(&command(0x8001, 0x161, context))
+}
+
+/// A TPM that holds a persistent RSA signing key at 0x81000001. Apart from [`prepared`], whose
+/// TPM is made for every input, since an RSA key takes much longer to make.
+pub fn with_rsa_key() -> Janus<Fixed> {
+    let mut tpm = Janus::manufacture(Fixed::new().0);
+    tpm.init();
+    run(&mut tpm, &STARTUP);
+    let password = [0, 0, 0, 9, 0x40, 0, 0, 9, 0, 0, 1, 0, 0];
+    // TPMT_PUBLIC: RSA-2048, SHA-256, unrestricted, sign and decrypt, no scheme.
+    let template = [
+        0x00, 0x01, 0x00, 0x0B, 0x00, 0x06, 0x00, 0x72, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x08,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let mut create = 0x4000_0001u32.to_be_bytes().to_vec();
+    create.extend_from_slice(&password);
+    create.extend_from_slice(&[0, 4, 0, 0, 0, 0]);
+    create.extend_from_slice(&(template.len() as u16).to_be_bytes());
+    create.extend_from_slice(&template);
+    create.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    run(&mut tpm, &command(0x8002, 0x131, &create));
+    let mut evict = 0x4000_0001u32.to_be_bytes().to_vec();
+    evict.extend_from_slice(&0x8000_0000u32.to_be_bytes());
+    evict.extend_from_slice(&password);
+    evict.extend_from_slice(&0x8100_0001u32.to_be_bytes());
+    run(&mut tpm, &command(0x8002, 0x120, &evict));
+    tpm
+}
+
+/// Records that use what a restored TPM may hold, each through the command that trusts it most:
+/// a signature by the key at 0x81000001, an extend of [`prepared`]'s index, and a session saved
+/// beside whatever was saved before.
+pub fn use_what_it_holds() -> Vec<u8> {
+    let password = [0, 0, 0, 9, 0x40, 0, 0, 9, 0, 0, 1, 0, 0];
+    let sign = |scheme: u8| {
+        let mut c = 0x8100_0001u32.to_be_bytes().to_vec();
+        c.extend_from_slice(&password);
+        c.extend_from_slice(&[0, 0x20]);
+        c.extend_from_slice(&[0x77; 32]);
+        c.extend_from_slice(&[0, scheme, 0, 0x0B, 0x80, 0x24, 0x40, 0, 0, 7, 0, 0]);
+        command(0x8002, 0x15D, &c)
+    };
+    let mut extend = [0x01D1_0201u32.to_be_bytes(); 2].concat();
+    extend.extend_from_slice(&password);
+    extend.extend_from_slice(&[0, 4, 1, 2, 3, 4]);
+    let mut session = [0x4000_0007u32.to_be_bytes(); 2].concat();
+    session.extend_from_slice(&[0, 16]);
+    session.extend_from_slice(&[0x33; 16]);
+    session.extend_from_slice(&[0, 0, 0, 0x00, 0x10, 0x00, 0x0B]);
+    let save = |h: u32| command(0x8001, 0x162, &h.to_be_bytes());
+    let commands = [
+        sign(0x14), // RSASSA
+        sign(0x18), // ECDSA
+        command(0x8002, 0x136, &extend),
+        command(0x8001, 0x176, &session),
+        // Whichever slot it took.
+        save(0x0200_0000),
+        save(0x0200_0001),
+        save(0x0200_0002),
+    ];
+    commands.iter().flat_map(|c| record(c)).collect()
+}
+
+/// The `state` and `snapshot` targets' input: a record stream after its length, then the body,
+/// which must be read to its last byte and so cannot come first.
+pub fn split_input(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, rest) = input.split_first_chunk::<2>()?;
+    rest.split_at_checked(usize::from(u16::from_be_bytes(*len)))
+}
+
+/// The input [`split_input`] splits.
+pub fn join_input(records: &[u8], body: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(records.len()).expect("a seed's records are short");
+    [&len.to_be_bytes()[..], records, body].concat()
 }
 
 /// A state file around `body`: the magic, format 1, the body and its SHA-256, as janus frames

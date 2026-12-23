@@ -9,8 +9,9 @@
 //! `execute` gets every distinct command. `sequence` gets each capture as one record stream,
 //! with `_TPM_Init` and locality changes where the capture had them. `prepared` gets every
 //! distinct command as a one-record stream, and a ContextLoad of each context the prepared TPM
-//! saved, which the fuzzer could not otherwise forge. `state` gets the bodies of a new TPM's
-//! state file and the prepared TPM's, before and after Shutdown(STATE).
+//! saved, which the fuzzer could not otherwise forge. `state` and `snapshot` get the bodies of a
+//! new TPM's file, the prepared TPM's, before and after Shutdown(STATE), and one's that holds an
+//! RSA key, each with records that use what those TPMs hold.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -71,7 +72,11 @@ fn main() {
     fs::create_dir_all(&state).unwrap();
     fs::create_dir_all(&snapshot).unwrap();
     let new = janus::Janus::manufacture(janus_fuzz::Fixed::new().0);
-    let body = janus_fuzz::state_body;
+    let records = janus_fuzz::use_what_it_holds();
+    let body = |file: &[u8]| janus_fuzz::join_input(&records, janus_fuzz::state_body(file));
+    let rsa = janus_fuzz::with_rsa_key();
+    fs::write(state.join("rsa"), body(&rsa.state())).unwrap();
+    fs::write(snapshot.join("rsa"), body(&rsa.snapshot())).unwrap();
     fs::write(state.join("manufactured"), body(&new.state())).unwrap();
     fs::write(snapshot.join("manufactured"), body(&new.snapshot())).unwrap();
     fs::write(state.join("running"), body(&tpm.state())).unwrap();

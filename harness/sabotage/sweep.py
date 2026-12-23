@@ -570,8 +570,8 @@ SABOTAGES = [
     (
         "a new TPM's first Startup counts a failure",
         'src/tpm.rs',
-        '            orderly: Some(Orderly::Clear),\n        };',
-        '            orderly: None,\n        };',
+        '            orderly: Some(Orderly::Clear),\n        });',
+        '            orderly: None,\n        });',
         'protected_entities_lock_out_after_three_failures_and_heal_with_time',
     ),
     (

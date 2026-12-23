@@ -24,9 +24,13 @@ cycles) or [`Janus::snapshot`] (everything, volatile state included, for a suspe
 
 - **Algorithms.** SHA-256, HMAC, AES-128-CFB, RSA-2048 and ECC P-256, one SHA-256 PCR bank.
   `TestParms` refuses the rest, so a client asking explicitly for a larger key fails.
-- **Commands.** No `Import`, `PolicyAuthorize`, `PolicySigned` or `PolicySecret`; an
-  unimplemented command answers `TPM_RC_COMMAND_CODE`.
-- **Identity.** No endorsement-key certificate: nothing vouches that this TPM is a TPM.
+- **Commands.** No `Import`, `PolicyAuthorize`, `PolicyAuthorizeNV`, `PolicyOR`, `PolicySigned`,
+  `PolicySecret` or `EventSequenceComplete`, among others; an unimplemented command answers
+  `TPM_RC_COMMAND_CODE`.
+- **Sessions.** No audit sessions, and none bound to an NV index.
+- **Identity.** janus holds and serves an endorsement-key certificate but issues none: the program
+  that owns the TPM signs one for [`Janus::endorsement_key`] and stores it with
+  [`Janus::provision_ek_certificate`]. Until then nothing vouches that this TPM is a TPM.
 - **Capacity.** Three loaded objects, three loaded sessions, seven persistent objects.
 
 ## Licence

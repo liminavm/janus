@@ -903,6 +903,27 @@ SABOTAGES = [
         '(0x119, 1 << 12),',
         'the_clock_is_saved_at_the_interval_the_tpm_reports',
     ),
+    (
+        'a running sequence where a key belongs is an empty slot',
+        'src/tpm.rs',
+        'None if self.stage.objects.find_sequence(h).is_some() => Err(Fmt0::Sequence.into()),',
+        'None if false && self.stage.objects.find_sequence(h).is_some() => {\n                    Err(Fmt0::Sequence.into())\n                }',
+        'a_running_sequence_is_no_key_whatever_its_authorization',
+    ),
+    (
+        'a session that asks to audit is taken as one that does not',
+        'src/session.rs',
+        '                        if attrs.audit() {\n',
+        '                        if false {\n',
+        'a_session_that_asks_to_audit_is_refused',
+    ),
+    (
+        'a session binds to an NV index as if to nothing',
+        'src/tpm.rs',
+        'EntityHandle::NvIndex(_) => Err(Rc::Fmt1(Fmt1::Handle, Some(At::handle(n)))),',
+        'EntityHandle::NvIndex(_) => Ok(None),',
+        'a_session_does_not_bind_to_an_nv_index',
+    ),
 ]
 
 

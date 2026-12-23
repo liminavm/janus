@@ -1731,3 +1731,51 @@ fn a_session_bound_to_a_protected_key_authorizes_nothing_in_lockout() {
     assert_eq!(change(&mut tpm, &mut bound), 0x921);
     assert_eq!(change(&mut tpm, &mut free), 0);
 }
+
+/// A running hash sequence where a key belongs is TPM_RC_SEQUENCE, before its authorization is
+/// looked at. The reference answers after it, with a code of each command's own: KEY from
+/// TPM2_Sign, TYPE from TPM2_Unseal. REVIEW.md lists the difference.
+#[test]
+fn a_running_sequence_is_no_key_whatever_its_authorization() {
+    let (mut tpm, _) = started();
+    let sequence = start_sequence(&mut tpm, b"pw", SHA256);
+    let sign = [&tpm2b(&[7; 32])[..], &[0x00, 0x18, 0x00, 0x0B], &NULL_TICKET].concat();
+    for auth in [pw_auth(b"pw"), pw_auth(b"wrong")] {
+        for (cc, params) in [(0x15D, &sign[..]), (0x15E, &[])] {
+            let c = command(0x8002, cc, &[sequence], Some(&auth), params);
+            assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), 0x103, "{cc:#x}");
+        }
+    }
+}
+
+/// Audit sessions are not implemented: a session with the audit attribute is
+/// TPM_RC_ATTRIBUTES on it. REVIEW.md lists the difference.
+#[test]
+fn a_session_that_asks_to_audit_is_refused() {
+    let (mut tpm, _) = started();
+    let (key, x, y) = kernel_primary(&mut tpm);
+    let s = start_salted(&mut tpm, (key, &x, &y), RH_NULL, &[]);
+    let params = 16u16.to_be_bytes();
+    let cp = sha256(&[&0x17Bu32.to_be_bytes(), &params]);
+    let audit = 0x80;
+    for (attributes, expected) in [(CONTINUE | ENCRYPT | audit, 0x982), (CONTINUE | ENCRYPT, 0)] {
+        let area = s.entry(&cp, attributes, &[]);
+        let rsp = tpm.execute(Locality::ZERO, &command(0x8002, 0x17B, &[], Some(&area), &params));
+        assert_eq!(rc(&rsp), expected, "attributes {attributes:#x}");
+    }
+}
+
+/// Binding a session to an NV index is not implemented: a defined index is TPM_RC_HANDLE on the
+/// second handle, as one that is not defined is. REVIEW.md lists the difference.
+#[test]
+fn a_session_does_not_bind_to_an_nv_index() {
+    let (mut tpm, _) = started();
+    let index = 0x0150_0000;
+    assert_eq!(nv_define(&mut tpm, RH_OWNER, b"", &nv_public(index, 0x0006_0006, &[], 8)), 0);
+    let params =
+        [&tpm2b(&[0x7E; 32])[..], &tpm2b(&[]), &[0], &NO_SYMMETRIC, &SHA256.to_be_bytes()].concat();
+    for (bind, expected) in [(index, 0x28B), (index + 1, 0x28B), (RH_OWNER, 0)] {
+        let c = command(0x8001, 0x176, &[RH_NULL, bind], None, &params);
+        assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), expected, "{bind:#x}");
+    }
+}

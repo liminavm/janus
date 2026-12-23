@@ -148,7 +148,7 @@ const TPM_PT_FIRMWARE_VERSION_2: u32 = 0x10C;
 /// failure, `TPM2_GetCapability` gives one vendor property at a time, and anything else, or
 /// either of those not exactly as the reference parses it, is `TPM_RC_FAILURE`.
 ///
-/// One departure: for a count of zero the reference still writes a property and a value after
+/// Two departures: for a count of zero the reference still writes a property and a value after
 /// a list that declares none, which no parser accepts; here the list is empty. And it answers a
 /// property past `FIRMWARE_VERSION_2` with that property's tag and `FIRMWARE_VERSION_2`'s
 /// value; here, as its own comment intends, such a request gets an empty list.

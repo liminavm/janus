@@ -1,0 +1,13 @@
+[package]
+name = "janus-wipe"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+janus = { path = "../.." }
+
+# Its own workspace: its allocator is unsafe code, which the engine's lints forbid.
+[workspace]
+members = ["."]

@@ -46,11 +46,11 @@ impl Default for Sha256State {
 impl Sha256State {
     pub fn update(&mut self, data: &[u8]) {
         self.len = self.len.wrapping_add(data.len() as u64);
-        self.pending.extend_from_slice(data);
-        let (blocks, rest) = self.pending.as_chunks::<64>();
+        // Joined in one allocation: `pending` grown in place would leave its old bytes behind.
+        let joined = Zeroizing::new([&self.pending, data].concat());
+        let (blocks, rest) = joined.as_chunks::<64>();
         sha2::block_api::compress256(&mut self.h, blocks);
-        let whole = self.pending.len() - rest.len();
-        self.pending.drain(..whole);
+        self.pending = Zeroizing::new(rest.to_vec());
     }
 
     /// FIPS 180-4 §5.1.1 padding: `0x80`, zeros, and the length in bits.

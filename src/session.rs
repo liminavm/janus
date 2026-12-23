@@ -107,6 +107,14 @@ wire_struct! {
     }
 }
 
+impl Core {
+    /// `sessionKey || authValue`, the key of the session's HMACs and of its parameter
+    /// encryption. Joined in one allocation: one that grew would leave the first part behind.
+    fn keyed_with(&self, auth_value: &[u8]) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new([self.session_key.as_slice(), auth_value].concat())
+    }
+}
+
 wire_struct! {
     /// An HMAC session (`TPM_SE_HMAC`).
     pub struct HmacSession {
@@ -717,10 +725,7 @@ impl Authorization {
         let e = &self.entries[i];
         let SessionRef::Loaded(h) = e.session else { unreachable!("HMAC of a password") };
         let core = sessions.get(h).expect("read() found it").core();
-        let mut key = Zeroizing::new(core.session_key.as_slice().to_vec());
-        if e.include_auth {
-            key.extend_from_slice(&e.auth_value);
-        }
+        let key = core.keyed_with(if e.include_auth { &e.auth_value } else { &[] });
         if key.is_empty() && e.hmac.as_slice().is_empty() {
             return None;
         }
@@ -772,8 +777,7 @@ impl Authorization {
                 if !auth.value_available {
                     return Err(Fmt0::AuthUnavailable.into());
                 }
-                let presented = self.entries[i].hmac.as_slice().to_vec();
-                if auth.value.matches(&presented) {
+                if auth.value.matches(self.entries[i].hmac.as_slice()) {
                     self.entries[i].auth_value = Zeroizing::new(auth.value.key_material().to_vec());
                     return Ok(Authorized { entity });
                 }
@@ -807,7 +811,9 @@ impl Authorization {
                 self.entries[i].auth_value = Zeroizing::new(auth.value.key_material().to_vec());
                 match session {
                     Session::Hmac(s) => {
-                        let bound = s.bound.is_some_and(|b| b == bind_id(auth.name, auth.value));
+                        let bound = s
+                            .bound
+                            .is_some_and(|b| bool::from(b.ct_eq(&bind_id(auth.name, auth.value))));
                         self.entries[i].include_auth = !bound;
                         if !bound && locked_out(lockout) {
                             return Err(Warn::Lockout.into());
@@ -840,8 +846,7 @@ impl Authorization {
                             return Err(Rc::Fmt1(Fmt1::PolicyCc, Some(at)));
                         }
                         if p.password_needed {
-                            let presented = self.entries[i].hmac.as_slice().to_vec();
-                            return if auth.value.matches(&presented) {
+                            return if auth.value.matches(self.entries[i].hmac.as_slice()) {
                                 Ok(Authorized { entity })
                             } else {
                                 Err(fail(lockout, true))
@@ -870,7 +875,7 @@ impl Authorization {
         sessions: &SessionTable,
         params: &[u8],
         lockout: &mut Lockout,
-    ) -> Result<Vec<u8>, Rc> {
+    ) -> Result<Zeroizing<Vec<u8>>, Rc> {
         assert_eq!(self.checked, self.auth_handles, "a handle's session was never checked");
         for i in self.auth_handles..self.entries.len() {
             let at = at_session(i);
@@ -891,7 +896,7 @@ impl Authorization {
                 return Err(Rc::Fmt1(Fmt1::AuthFail, Some(at)));
             }
         }
-        let mut params = params.to_vec();
+        let mut params = Zeroizing::new(params.to_vec());
         if let Some(d) = self.decrypt {
             let at = at_session(d);
             let e = &self.entries[d];
@@ -924,8 +929,8 @@ impl Authorization {
         self,
         sessions: &mut SessionTable,
         platform: &mut impl Platform,
-        mut params: Vec<u8>,
-    ) -> (Vec<u8>, Vec<u8>) {
+        mut params: Zeroizing<Vec<u8>>,
+    ) -> (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>) {
         for e in &self.entries {
             if let SessionRef::Loaded(h) = e.session {
                 let core =
@@ -957,10 +962,7 @@ impl Authorization {
                 SessionRef::Loaded(h) => {
                     let session = sessions.get(h).expect("still loaded");
                     let core = session.core();
-                    let mut key = Zeroizing::new(core.session_key.as_slice().to_vec());
-                    if e.include_auth {
-                        key.extend_from_slice(&e.auth_value);
-                    }
+                    let key = core.keyed_with(if e.include_auth { &e.auth_value } else { &[] });
                     let password = matches!(session, Session::Policy(p) if p.password_needed);
                     let hmac = if password || (key.is_empty() && e.hmac.as_slice().is_empty()) {
                         Zeroizing::new(Vec::new())
@@ -1038,8 +1040,7 @@ fn parameter_cipher(
     direction: Direction,
 ) -> ParameterCipher {
     let _ = aes; // AES-128 in CFB mode is the only definition `AesDef` can hold.
-    let mut key_material = Zeroizing::new(core.session_key.as_slice().to_vec());
-    key_material.extend_from_slice(auth_value);
+    let key_material = core.keyed_with(auth_value);
     let (newer, older) = match direction {
         Direction::Command => (nonce_caller.as_slice(), core.nonce_tpm.as_slice()),
         Direction::Response => (core.nonce_tpm.as_slice(), nonce_caller.as_slice()),
@@ -1087,11 +1088,8 @@ pub fn start(
     let mut nonce = vec![0u8; nonce_caller.len()];
     platform.fill_random(&mut nonce);
     let session_key = if bind.is_some() || !salt.is_empty() {
-        let mut key = Zeroizing::new(Vec::new());
-        if let Some((_, value, _)) = bind {
-            key.extend_from_slice(value.key_material());
-        }
-        key.extend_from_slice(salt);
+        let bind_auth = bind.map_or(&[][..], |(_, value, _)| value.key_material());
+        let key = Zeroizing::new([bind_auth, salt].concat());
         let k = crypto::kdfa(
             auth_hash,
             &key,

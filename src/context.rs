@@ -160,7 +160,7 @@ pub fn seal(
     let mut plain = Writer::new();
     plain.u64(sequence);
     payload.write(&mut plain);
-    let mut data = Zeroizing::new(plain.into_vec());
+    let mut data = plain.into_vec();
     let (key, iv) = keys(proof, sequence, handle);
     crypto::aes128_cfb_encrypt(&key, &iv, &mut data);
     let tag = integrity(proof, epoch, sequence, handle, &data);

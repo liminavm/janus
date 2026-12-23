@@ -92,7 +92,7 @@ pub fn error(rc: Rc) -> Vec<u8> {
     w.u16(Tag::NO_SESSIONS);
     w.u32(10);
     w.u32(rc.code());
-    w.into_vec()
+    w.into_response()
 }
 
 /// A successful response: the command's tag, the response handle if the command has one, then
@@ -115,7 +115,7 @@ pub fn success(tag: Tag, handle: Option<u32>, params: &[u8], area: &[u8]) -> Vec
     }
     let size = u32::try_from(w.len()).expect("a response exceeds 4 GiB");
     w.patch_u32(2, size);
-    w.into_vec()
+    w.into_response()
 }
 
 #[cfg(test)]

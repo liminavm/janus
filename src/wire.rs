@@ -7,6 +7,7 @@
 //! its type, and is a slice from then on: its size and its buffer never travel apart.
 
 use crate::rc::{At, Fmt1, Rc};
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// A cursor over guest bytes.
 #[derive(Clone, Debug)]
@@ -170,11 +171,25 @@ impl<const MAX: usize> zeroize::Zeroize for Buf<MAX> {
     }
 }
 
-/// Response bytes being built.
-#[derive(Default, Debug)]
+/// Bytes being built. They may be secret (a sensitive area on its way to be encrypted, a
+/// state file, data TPM2_Unseal gives out), so every block of memory they were in is wiped
+/// before it is freed, a block outgrown included, and there is no `Debug`.
+#[derive(Default)]
 pub struct Writer {
     buf: Vec<u8>,
 }
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if WIPES {
+            self.buf.zeroize();
+        }
+    }
+}
+
+/// Whether a [`Writer`] wipes. Kani has to follow every byte's wipe and does not finish the
+/// proofs that write, which are about the bytes written and not the memory they were in.
+const WIPES: bool = !cfg!(kani);
 
 impl Writer {
     pub fn new() -> Self {
@@ -186,22 +201,30 @@ impl Writer {
     }
 
     pub fn u8(&mut self, v: u8) {
-        self.buf.push(v);
+        self.bytes(&[v]);
     }
 
     pub fn u16(&mut self, v: u16) {
-        self.buf.extend_from_slice(&v.to_be_bytes());
+        self.bytes(&v.to_be_bytes());
     }
 
     pub fn u32(&mut self, v: u32) {
-        self.buf.extend_from_slice(&v.to_be_bytes());
+        self.bytes(&v.to_be_bytes());
     }
 
     pub fn u64(&mut self, v: u64) {
-        self.buf.extend_from_slice(&v.to_be_bytes());
+        self.bytes(&v.to_be_bytes());
     }
 
     pub fn bytes(&mut self, b: &[u8]) {
+        let len = self.buf.len() + b.len();
+        if WIPES && len > self.buf.capacity() {
+            // A `Vec` that grows frees its old block as it is; this one is wiped.
+            let mut roomier = Vec::with_capacity(len.max(2 * self.buf.capacity()));
+            roomier.extend_from_slice(&self.buf);
+            self.buf.zeroize();
+            self.buf = roomier;
+        }
         self.buf.extend_from_slice(b);
     }
 
@@ -218,8 +241,17 @@ impl Writer {
         self.buf[at..at + 4].copy_from_slice(&v.to_be_bytes());
     }
 
-    pub fn into_vec(self) -> Vec<u8> {
-        self.buf
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf
+    }
+
+    pub fn into_vec(mut self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(std::mem::take(&mut self.buf))
+    }
+
+    /// The bytes as a response, which leaves the engine and is its caller's to keep or wipe.
+    pub fn into_response(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.buf)
     }
 }
 

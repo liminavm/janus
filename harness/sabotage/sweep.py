@@ -12,8 +12,9 @@ Entries match by substring of their name; with none, every entry runs. Every edi
 string replacement that must match once, and all targets are checked before anything builds, so
 a refactor that moves a target fails loudly instead of quietly testing nothing.
 
-A witness is a `cargo test` filter, or `kani:<harness>` for one Kani proof, named as `cargo kani
-list` names it (`module::proofs::name`). A witness that runs past `WITNESS_TIMEOUT` is killed
+A witness is a `cargo test` filter, `wipe:<filter>` for a test of `harness/wipe`, or
+`kani:<harness>` for one Kani proof, named as `cargo kani list` names it
+(`module::proofs::name`). A witness that runs past `WITNESS_TIMEOUT` is killed
 with everything it started and reported as `TIMEOUT`: a sabotage that makes something loop
 forever must not take the sweep, or the host, with it. A witness that runs nothing, a filter
 that matches no test or a harness name Kani does not know, is `NO-WITNESS`, never `RED`: both
@@ -842,8 +843,8 @@ SABOTAGES = [
     (
         'a policy that asks for the password takes any',
         'src/session.rs',
-        'return if auth.value.matches(&presented) {',
-        'return if auth.value.matches(&presented) || true {',
+        'return if auth.value.matches(self.entries[i].hmac.as_slice()) {',
+        'return if auth.value.matches(self.entries[i].hmac.as_slice()) || true {',
         'a_policy_that_asks_for_the_password_checks_it',
     ),
     (
@@ -867,12 +868,35 @@ SABOTAGES = [
         '                if false && lockout.locked_out(core.lockout_bound) {\n                    return',
         'a_session_bound_to_a_protected_key_authorizes_nothing_in_lockout',
     ),
+    (
+        'a writer that grows leaves its old bytes behind',
+        'src/wire.rs',
+        '        if WIPES && len > self.buf.capacity() {',
+        '        if false {',
+        'wipe:sealed_data_is_wiped_from_its_creation_to_its_unsealing',
+    ),
+    (
+        "a primary object's data is left behind by its derivation",
+        'src/crypto.rs',
+        'let joined = Zeroizing::new(context.concat());',
+        'let joined = Zeroizing::new(context.concat().clone());',
+        'wipe:sealed_data_is_wiped_from_its_creation_to_its_unsealing',
+    ),
+    (
+        "a command's parameters are left behind",
+        'src/session.rs',
+        'let mut params = Zeroizing::new(params.to_vec());',
+        'let mut params = Zeroizing::new(params.to_vec().clone());',
+        'wipe:a_hierarchys_new_authorization_is_wiped',
+    ),
 ]
 
 
 def witness(w):
     if w.startswith('kani:'):
         return ['cargo', 'kani', '--harness', w[5:], '--exact']
+    if w.startswith('wipe:'):
+        return ['cargo', 'test', '--quiet', '--manifest-path', 'harness/wipe/Cargo.toml', w[5:]]
     return ['cargo', 'test', '--quiet', w]
 
 

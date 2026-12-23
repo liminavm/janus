@@ -78,6 +78,9 @@ Each property is held by the cheapest checker that can hold it, and every checke
   `sessions`, `replay` and the walks stay out. The flag picks sha2's portable backend: sha2
   0.11.0's aarch64 one reads 16 bytes through a reference to one `u32`, which Stacked Borrows
   rejects (fixed upstream, unreleased); drop it once a release carries the fix.
+- `cargo test --manifest-path harness/wipe/Cargo.toml` (its own workspace, for the `unsafe` in its
+  allocator) — sends secrets through the engine and checks that no block of memory still held
+  one when it was freed. A new path for a secret joins it.
 - `harness/sabotage/sweep.py` — breaks each guarded property on purpose and checks its witness
   goes red. A new guard gets an entry; an entry that survives is a hole.
 

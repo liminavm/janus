@@ -124,7 +124,7 @@ pub fn aes128_cfb_decrypt(key: &[u8; 16], iv: &[u8; 16], buf: &mut [u8]) {
 /// drawn from one, so the same seed, template and data always give the same key.
 pub struct Drbg {
     key: Zeroizing<Vec<u8>>,
-    context: Vec<u8>,
+    context: Zeroizing<Vec<u8>>,
     counter: u32,
     pending: Zeroizing<Vec<u8>>,
 }
@@ -134,7 +134,7 @@ impl Drbg {
 
     /// The generator for `seed`, under `label`, for one `context`.
     pub fn new(seed: &[u8], label: &[u8], context: &[&[u8]]) -> Drbg {
-        let joined: Vec<u8> = context.concat();
+        let joined = Zeroizing::new(context.concat());
         let key = kdfa(Hash::Sha256, seed, label, &joined, &[], 256);
         Drbg { key, context: joined, counter: 0, pending: Zeroizing::new(Vec::new()) }
     }
@@ -301,7 +301,7 @@ impl RsaPrivate {
     /// The first prime, 128 bytes: what the sensitive area stores.
     pub fn prime(&self) -> Zeroizing<Vec<u8>> {
         use rsa::traits::PrivateKeyParts;
-        let p = self.0.primes()[0].to_be_bytes();
+        let p = Zeroizing::new(self.0.primes()[0].to_be_bytes());
         Zeroizing::new(p[p.len() - RSA_PRIME_BYTES..].to_vec())
     }
 
@@ -326,7 +326,7 @@ impl RsaPrivate {
                     rsa::BoxedUint::from_be_slice(c, 2048).map_err(|_| RsaDecryptError::Size)?;
                 let m = rsa::hazmat::rsa_decrypt_and_check(&self.0, Some(rng), &c)
                     .map_err(|_| RsaDecryptError::Value)?;
-                let m = m.to_be_bytes();
+                let m = Zeroizing::new(m.to_be_bytes());
                 m[m.len() - RSA_MODULUS_BYTES..].to_vec()
             }
             RsaDecrypt::Pkcs1 => self

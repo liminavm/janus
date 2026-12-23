@@ -453,7 +453,7 @@ impl<P: Platform> Janus<P> {
                 w.u64(reset.object_sequence);
             }
         }
-        state::frame(&Zeroizing::new(w.into_vec()))
+        state::frame(&w.into_vec())
     }
 
     /// The TPM [`Janus::state`] saved, as after `_TPM_Init`: waiting for `TPM2_Startup`.
@@ -547,7 +547,7 @@ impl<P: Platform> Janus<P> {
                 write_carried(&mut w, t.stage.carried.as_deref());
             }
         }
-        state::frame_snapshot(&Zeroizing::new(w.into_vec()))
+        state::frame_snapshot(&w.into_vec())
     }
 
     /// The TPM [`Janus::snapshot`] took, as it stood: the same stage, PCRs, objects and

@@ -133,7 +133,7 @@ impl<T: Marshal> Marshal for Tpm2b<T> {
     fn write(&self, w: &mut Writer) {
         let mut inner = Writer::new();
         self.0.write(&mut inner);
-        w.tpm2b(&inner.into_vec());
+        w.tpm2b(inner.as_slice());
     }
 }
 
@@ -418,7 +418,7 @@ pub fn round_trips<T: Unmarshal + Marshal>(bytes: &[u8]) -> bool {
         Ok((t, n)) => {
             let mut w = Writer::new();
             t.write(&mut w);
-            w.into_vec() == bytes[..n]
+            w.as_slice() == &bytes[..n]
         }
         Err(_) => true,
     }

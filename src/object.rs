@@ -120,7 +120,7 @@ impl Object {
     pub fn duplicate(&self) -> Object {
         let mut w = Writer::new();
         self.write(&mut w);
-        let bytes = Zeroizing::new(w.into_vec());
+        let bytes = w.into_vec();
         let mut r = Reader::new(&bytes);
         let o = Object::read(&mut r).expect("an object reads back what it wrote");
         r.finish().expect("an object reads back exactly what it wrote");
@@ -450,7 +450,7 @@ pub fn wrap(parent: &Object, child: &Object, iv: [u8; 16]) -> Private {
     let name = child.name();
     let mut inner = Writer::new();
     Tpm2b(&child.sensitive).write(&mut inner);
-    let mut data = Zeroizing::new(inner.into_vec());
+    let mut data = inner.into_vec();
     let (key, hmac_key) = protection(parent, name.as_slice());
     crypto::aes128_cfb_encrypt(&key, &iv, &mut data);
     let mut ivd = Writer::new();

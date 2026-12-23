@@ -1399,6 +1399,32 @@ fn a_pcrlock_index_extends_like_a_pcr_and_starts_over_at_startup_clear() {
     assert_eq!(rc(&tpm.execute(Locality::ZERO, &resume)), 0x1C4);
 }
 
+/// The cpHash covers the name of every handle, authorized or not (Part 1 §16.7): a client that
+/// encrypts NV_ReadPublic's answer puts the index's name in it, and so must the TPM.
+#[test]
+fn nv_read_public_answers_a_session_that_covers_the_indexs_name() {
+    let (mut tpm, _) = started();
+    let index = 0x0150_0000;
+    assert_eq!(nv_define(&mut tpm, RH_OWNER, b"", &nv_public(index, 0x0006_0006, &[], 8)), 0);
+    let (_, public, name) = nv_read_public(&mut tpm, index);
+
+    let (key, x, y) = kernel_primary(&mut tpm);
+    let mut s = start_salted(&mut tpm, (key, &x, &y), RH_NULL, &[]);
+    let cp = sha256(&[&0x169u32.to_be_bytes(), &name]);
+    let area = s.entry(&cp, CONTINUE | ENCRYPT, &[]);
+    let rsp = tpm.execute(Locality::ZERO, &command(0x8002, 0x169, &[index], Some(&area), &[]));
+    assert_eq!(rc(&rsp), 0, "NV_ReadPublic under a session");
+    let size = u32_at(&rsp, 10) as usize;
+    let out = &rsp[14..14 + size];
+    let rp = sha256(&[&0u32.to_be_bytes(), &0x169u32.to_be_bytes(), out]);
+    let caller = s.nonce_caller.clone();
+    s.check(&rp, CONTINUE | ENCRYPT, &[], &rsp[14 + size..]);
+    let mut bytes = out[2..2 + public.len()].to_vec();
+    cfb(&kdfa(&s.key, "CFB", &s.nonce_tpm, &caller, 256), &mut bytes, false);
+    assert_eq!(bytes, public, "the public area did not decrypt to the index's");
+    assert_eq!(out[2 + public.len()..], tpm2b(&name));
+}
+
 #[test]
 fn an_ordinary_index_holds_what_was_written_under_its_own_password() {
     let (mut tpm, _) = started();

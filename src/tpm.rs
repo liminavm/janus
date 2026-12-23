@@ -1213,7 +1213,7 @@ impl Tpm<Running> {
                 let [h] = cmd.handles()?;
                 let index = nv_index_handle(h, 1)?;
                 let index = self.nv_find(index, 1)?;
-                let mut auth = self.read_auth(&mut cmd, Vec::new())?;
+                let mut auth = self.read_auth(&mut cmd, vec![self.nv_name(index)])?;
                 let raw = cmd.params();
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 Reader::new(&params).finish().map_err(Rc::bare)?;
@@ -1570,8 +1570,15 @@ impl Tpm<Running> {
         Ok(command::success(tag, handle, &params, &area))
     }
 
+    /// Reads the authorization area, `names` being the name of every handle in the command's
+    /// handle area, in order: the cpHash covers them all, whether they need authorization or not.
     fn read_auth(&self, cmd: &mut Command<'_>, names: Vec<Name2b>) -> Result<Authorization, Rc> {
         let cc = cmd.cc;
+        debug_assert_eq!(
+            names.len(),
+            usize::from(cc.attributes().handles),
+            "{cc:?} names other handles than it has"
+        );
         Authorization::read(
             cmd.area(),
             &self.stage.reset.sessions,

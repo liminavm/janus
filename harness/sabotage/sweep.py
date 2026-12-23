@@ -797,6 +797,13 @@ SABOTAGES = [
         '',
         'systemd_finds_the_certificate_and_persists_the_matching_ek',
     ),
+    (
+        "NV_ReadPublic leaves the index's name out of the cpHash",
+        'src/tpm.rs',
+        'let mut auth = self.read_auth(&mut cmd, vec![self.nv_name(index)])?;',
+        'let mut auth = self.read_auth(&mut cmd, vec![Name2b::empty()])?;',
+        'nv_read_public_answers_a_session_that_covers_the_indexs_name',
+    ),
 ]
 
 

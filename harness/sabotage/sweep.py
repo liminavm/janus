@@ -818,6 +818,13 @@ SABOTAGES = [
         '',
         'a_saved_extend_index_that_is_not_one_digest_is_refused',
     ),
+    (
+        "a saved session's sequence may be one never given out",
+        'src/session.rs',
+        '            SessionSlot::Saved { sequence, .. } => *sequence < next_sequence,',
+        '            SessionSlot::Saved { sequence, .. } => *sequence <= next_sequence,',
+        'a_saved_session_newer_than_any_save_is_refused',
+    ),
 ]
 
 

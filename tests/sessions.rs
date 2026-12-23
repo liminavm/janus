@@ -1574,3 +1574,28 @@ fn a_saved_extend_index_that_is_not_one_digest_is_refused() {
         });
     }
 }
+
+/// The next TPM2_ContextSave of a session measures how far its sequence is past the oldest
+/// saved one's.
+#[test]
+fn a_saved_session_newer_than_any_save_is_refused() {
+    let (mut tpm, platform) = started();
+    let save = |tpm: &mut Janus<Recorder>, h: u32| {
+        tpm.execute(Locality::ZERO, &command(0x8001, 0x162, &[h], None, &[]))
+    };
+    let s = start_policy(&mut tpm, TPM_SE_POLICY, &NO_SYMMETRIC);
+    assert_eq!(rc(&save(&mut tpm, s.handle)), 0, "ContextSave");
+    let shutdown = [0x80, 0x01, 0, 0, 0, 0x0C, 0, 0, 0x01, 0x45, 0, 1];
+    assert_eq!(rc(&tpm.execute(Locality::ZERO, &shutdown)), 0, "Shutdown(STATE)");
+    // The next sequence, then the first slot: a policy session saved under a sequence.
+    let slot =
+        |sequence: u64| [&2u64.to_be_bytes()[..], &[1], &sequence.to_be_bytes(), &[0x03]].concat();
+    for sequence in [5, 2] {
+        refuses(&tpm, &platform, &slot(1), &slot(sequence), |tpm| {
+            let resume = command(0x8001, 0x144, &[], None, &[0, 1]);
+            assert!([0, 0x100].contains(&rc(&tpm.execute(Locality::ZERO, &resume))), "Startup");
+            let s = start_policy(tpm, TPM_SE_POLICY, &NO_SYMMETRIC);
+            save(tpm, s.handle);
+        });
+    }
+}

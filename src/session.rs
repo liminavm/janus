@@ -1230,7 +1230,7 @@ impl SessionTable {
         }
     }
 
-    /// What [`SessionTable::write_live`] wrote: no more loaded sessions than the TPM holds.
+    /// What [`SessionTable::write_live`] wrote.
     pub fn read_live(r: &mut Reader<'_>) -> Result<Self, Fmt1> {
         let next_sequence = r.u64()?;
         let mut slots = Vec::with_capacity(MAX_ACTIVE_SESSIONS);
@@ -1241,6 +1241,20 @@ impl SessionTable {
                 2 => SessionSlot::Loaded(Box::new(Session::read(r)?)),
                 _ => return Err(Fmt1::Value),
             });
+        }
+        SessionTable::from_saved(slots, next_sequence)
+    }
+
+    /// A table read from a state file or snapshot: no more loaded sessions than the TPM holds,
+    /// and every saved one's sequence already given out, so `save` can measure how far the next
+    /// is past it.
+    fn from_saved(slots: Vec<SessionSlot>, next_sequence: u64) -> Result<Self, Fmt1> {
+        let given_out = |s: &SessionSlot| match s {
+            SessionSlot::Saved { sequence, .. } => *sequence < next_sequence,
+            SessionSlot::Free | SessionSlot::Loaded(_) => true,
+        };
+        if !slots.iter().all(given_out) {
+            return Err(Fmt1::Value);
         }
         let table = SessionTable { slots, next_sequence };
         if table.loaded() > MAX_LOADED_SESSIONS {
@@ -1288,7 +1302,7 @@ impl Unmarshal for SessionTable {
                 _ => Err(Fmt1::Value),
             })
             .collect::<Result<_, _>>()?;
-        Ok(SessionTable { slots, next_sequence })
+        SessionTable::from_saved(slots, next_sequence)
     }
 }
 

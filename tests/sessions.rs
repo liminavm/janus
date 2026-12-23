@@ -1599,3 +1599,135 @@ fn a_saved_session_newer_than_any_save_is_refused() {
         });
     }
 }
+
+/// TPM2_PolicyCommandCode(`cc`) and TPM2_PolicyPassword, on a session.
+fn policy_command_code(tpm: &mut Janus<Recorder>, session: u32, cc: u32) {
+    let c = command(0x8001, 0x16C, &[session], None, &cc.to_be_bytes());
+    assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), 0, "PolicyCommandCode");
+}
+
+fn policy_password(tpm: &mut Janus<Recorder>, session: u32) {
+    let c = command(0x8001, 0x18C, &[session], None, &[]);
+    assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), 0, "PolicyPassword");
+}
+
+/// The digest a policy command that takes only `args` leaves in a new session.
+fn one_step_policy(cc: u32, args: &[u8]) -> Vec<u8> {
+    sha256(&[&[0; 32], &cc.to_be_bytes(), args])
+}
+
+/// A trial session takes any digest it is told, so it proves nothing: it may not stand in a
+/// command's authorization area at all (`RetrieveSessionData`).
+#[test]
+fn a_trial_session_authorizes_nothing() {
+    let (mut tpm, _) = started();
+    let srk = owner_primary(&mut tpm);
+    let policy = expected_policy(&[0xAB; 32]);
+    let (item, name, _, _) = seal(&mut tpm, srk, b"pin", &policy, b"disk key", SEALED);
+    let mut trial = start_policy(&mut tpm, TPM_SE_TRIAL, &AES_128_CFB);
+    // PolicyPCR with the digest of a PCR 7 this TPM does not have.
+    let params = [&tpm2b(&sha256(&[&[0xAB; 32]]))[..], &PCR7].concat();
+    let c = command(0x8001, 0x17F, &[trial.handle], None, &params);
+    assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), 0, "PolicyPCR");
+    let c = command(0x8001, 0x16B, &[trial.handle], None, &[]);
+    assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), 0, "PolicyAuthValue");
+    assert_eq!(policy_digest(&mut tpm, trial.handle), policy);
+    // TPM_RC_ATTRIBUTES on session 1.
+    assert_eq!(unseal(&mut tpm, &mut trial, item, &name, b"pin").0, 0x982);
+}
+
+/// TPM2_PolicyCommandCode limits a policy to one command.
+#[test]
+fn a_policy_for_one_command_authorizes_no_other() {
+    let (mut tpm, _) = started();
+    let srk = owner_primary(&mut tpm);
+    for (cc, expected) in [(0x15E, 0), (0x15D, 0x9A4)] {
+        // The policy is the item's either way; for TPM2_Sign it cannot unseal:
+        // TPM_RC_POLICY_CC on session 1.
+        let policy = one_step_policy(0x16C, &u32::to_be_bytes(cc));
+        let (item, name, _, _) = seal(&mut tpm, srk, b"", &policy, b"disk key", SEALED);
+        let mut s = start_policy(&mut tpm, TPM_SE_POLICY, &AES_128_CFB);
+        policy_command_code(&mut tpm, s.handle, cc);
+        assert_eq!(policy_digest(&mut tpm, s.handle), policy);
+        assert_eq!(unseal(&mut tpm, &mut s, item, &name, b"").0, expected, "{cc:#x}");
+        flush(&mut tpm, item);
+        flush(&mut tpm, s.handle);
+    }
+}
+
+/// After TPM2_PolicyPassword the session's HMAC field is the object's authValue itself, and
+/// it must be the right one.
+#[test]
+fn a_policy_that_asks_for_the_password_checks_it() {
+    let (mut tpm, _) = started();
+    let srk = owner_primary(&mut tpm);
+    // PolicyPassword extends the digest as PolicyAuthValue does (Part 3 §23.18).
+    let policy = one_step_policy(0x16B, &[]);
+    let (item, _, _, _) = seal(&mut tpm, srk, b"pin", &policy, b"disk key", SEALED);
+    let s = start_policy(&mut tpm, TPM_SE_POLICY, &NO_SYMMETRIC);
+    let unseal_with = |tpm: &mut Janus<Recorder>, pw: &[u8]| {
+        policy_password(tpm, s.handle);
+        let area = [&s.handle.to_be_bytes()[..], &[0, 0, CONTINUE], &tpm2b(pw)].concat();
+        let rsp = tpm.execute(Locality::ZERO, &command(0x8002, 0x15E, &[item], Some(&area), &[]));
+        let c = command(0x8001, 0x180, &[s.handle], None, &[]);
+        assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), 0, "PolicyRestart");
+        rsp
+    };
+    // TPM_RC_BAD_AUTH on session 1: the object is noDA.
+    for wrong in [&b"pun"[..], b""] {
+        assert_eq!(rc(&unseal_with(&mut tpm, wrong)), 0x9A2, "{wrong:?}");
+    }
+    let rsp = unseal_with(&mut tpm, b"pin");
+    assert_eq!(rc(&rsp), 0);
+    assert_eq!(rsp[14..24], [&[0, 8][..], b"disk key"].concat());
+}
+
+/// Without userWithAuth an object's authValue authorizes nothing by itself
+/// (`IsAuthValueAvailable`), however it is presented: TPM_RC_AUTH_UNAVAILABLE.
+#[test]
+fn an_object_without_user_with_auth_takes_only_its_policy() {
+    let (mut tpm, _) = started();
+    let srk = owner_primary(&mut tpm);
+    let (key, x, y) = kernel_primary(&mut tpm);
+    for (attributes, expected) in [(SEALED, 0x12F), (SEALED | USER_WITH_AUTH, 0)] {
+        let (item, name, _, _) = seal(&mut tpm, srk, b"pin", &[0x11; 32], b"disk key", attributes);
+        let c = command(0x8002, 0x15E, &[item], Some(&pw_auth(b"pin")), &[]);
+        assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), expected, "the password");
+        let mut s = start_salted(&mut tpm, (key, &x, &y), RH_NULL, &[]);
+        assert_eq!(unseal(&mut tpm, &mut s, item, &name, b"pin").0, expected, "an HMAC session");
+        flush(&mut tpm, item);
+        flush(&mut tpm, s.handle);
+    }
+}
+
+/// A session bound to a protected entity is refused in lockout when it authorizes a handle
+/// too, even one lockout does not cover.
+#[test]
+fn a_session_bound_to_a_protected_key_authorizes_nothing_in_lockout() {
+    let (mut tpm, _) = started();
+    let (protected, _) = primary(&mut tpm, RH_OWNER, ECC_KEY_TEMPLATE);
+    let (key, x, y) = kernel_primary(&mut tpm);
+    let mut bound = start_salted(&mut tpm, (key, &x, &y), protected, &[]);
+    let mut free = start_salted(&mut tpm, (key, &x, &y), RH_NULL, &[]);
+    // TPM2_HierarchyChangeAuth of the owner to the empty value it has.
+    let cp = sha256(&[&0x129u32.to_be_bytes(), &RH_OWNER.to_be_bytes(), &tpm2b(&[])]);
+    let rp = sha256(&[&0u32.to_be_bytes(), &0x129u32.to_be_bytes()]);
+    let change = |tpm: &mut Janus<Recorder>, s: &mut Session| {
+        let area = s.entry(&cp, CONTINUE, &[]);
+        let c = command(0x8002, 0x129, &[RH_OWNER], Some(&area), &tpm2b(&[]));
+        let rsp = tpm.execute(Locality::ZERO, &c);
+        if rc(&rsp) == 0 {
+            s.check(&rp, CONTINUE, &[], &rsp[14..]);
+        }
+        rc(&rsp)
+    };
+    assert_eq!(change(&mut tpm, &mut bound), 0);
+    // Three wrong passwords for the protected key: TPM_RC_AUTH_FAIL, then lockout.
+    let params = [&tpm2b(&[7; 32])[..], &[0x00, 0x18, 0x00, 0x0B], &NULL_TICKET].concat();
+    let c = command(0x8002, 0x15D, &[protected], Some(&pw_auth(b"wrong")), &params);
+    for _ in 0..3 {
+        assert_eq!(rc(&tpm.execute(Locality::ZERO, &c)), 0x98E);
+    }
+    assert_eq!(change(&mut tpm, &mut bound), 0x921);
+    assert_eq!(change(&mut tpm, &mut free), 0);
+}

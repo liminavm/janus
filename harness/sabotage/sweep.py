@@ -825,6 +825,48 @@ SABOTAGES = [
         '            SessionSlot::Saved { sequence, .. } => *sequence <= next_sequence,',
         'a_saved_session_newer_than_any_save_is_refused',
     ),
+    (
+        'a trial session authorizes a command',
+        'src/session.rs',
+        '                        && p.trial\n',
+        '                        && p.trial\n                        && false\n',
+        'a_trial_session_authorizes_nothing',
+    ),
+    (
+        'a policy for one command authorizes another',
+        'src/session.rs',
+        'if p.command_code.is_some_and(|c| c != self.cc) {',
+        'if false && p.command_code.is_some_and(|c| c != self.cc) {',
+        'a_policy_for_one_command_authorizes_no_other',
+    ),
+    (
+        'a policy that asks for the password takes any',
+        'src/session.rs',
+        'return if auth.value.matches(&presented) {',
+        'return if auth.value.matches(&presented) || true {',
+        'a_policy_that_asks_for_the_password_checks_it',
+    ),
+    (
+        "an object's authValue authorizes it without userWithAuth",
+        'src/tpm.rs',
+        'value_available: a.user_with_auth(),',
+        'value_available: true,',
+        'an_object_without_user_with_auth_takes_only_its_policy',
+    ),
+    (
+        'an HMAC session ignores that the authValue is unavailable',
+        'src/session.rs',
+        '                        if !auth.value_available {\n',
+        '                        if false {\n',
+        'an_object_without_user_with_auth_takes_only_its_policy',
+    ),
+    (
+        'a bound session authorizes a handle in lockout',
+        'src/session.rs',
+        '                if core.da_bound && lockout.locked_out(core.lockout_bound) {\n                    return',
+        '                if false && lockout.locked_out(core.lockout_bound) {\n                    return',
+        'a_session_bound_to_a_protected_key_authorizes_nothing_in_lockout',
+    ),
 ]
 
 

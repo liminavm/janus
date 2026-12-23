@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use aes::cipher::KeyIvInit;
 use hmac::{KeyInit, Mac};
-use janus::{Janus, Locality, Platform};
+use janus::{Janus, Locality, Platform, StateError};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use sha2::{Digest as _, Sha256};
 
@@ -1498,4 +1498,61 @@ fn nv_define_space_refuses_in_the_reference_order() {
         assert_eq!(define(RH_OWNER, b"", nv_public(0x0150_0000 + i, ok, &[], 8)), 0, "{i}");
     }
     assert_eq!(define(RH_OWNER, b"", nv_public(0x0150_0040, ok, &[], 8)), 0x14B);
+}
+
+/// `file` (a state file or a snapshot) with its one occurrence of `from` made `to`, and the
+/// frame's digest made right again: what anyone who can write the file can produce.
+fn patched(file: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let body = &file[..file.len() - 32];
+    let at: Vec<usize> =
+        (0..body.len() - from.len()).filter(|i| body[*i..].starts_with(from)).collect();
+    assert_eq!(at.len(), 1, "the bytes to patch are not in the file once");
+    let mut v = [&body[..at[0]], to, &body[at[0] + from.len()..]].concat();
+    let digest = sha256(&[&v]);
+    v.extend(digest);
+    v
+}
+
+/// The TPM's state file and its snapshot, each patched, must both be refused as describing no
+/// TPM. If one is accepted, `then` runs the command that trusts what the file broke.
+fn refuses(
+    tpm: &Janus<Recorder>,
+    platform: &Recorder,
+    from: &[u8],
+    to: &[u8],
+    then: impl Fn(&mut Janus<Recorder>),
+) {
+    let state = Janus::restore(platform.clone(), &patched(&tpm.state(), from, to));
+    let snapshot = Janus::resume(platform.clone(), &patched(&tpm.snapshot(), from, to));
+    for (what, restored) in [("state file", state), ("snapshot", snapshot)] {
+        match restored {
+            Err(e) => assert_eq!(e, StateError::Invalid, "{what}"),
+            Ok(mut tpm) => {
+                then(&mut tpm);
+                panic!("the {what} was accepted");
+            }
+        }
+    }
+}
+
+/// Whichever file it came from, a TPM ready for a command.
+fn start_if_stopped(tpm: &mut Janus<Recorder>) {
+    let startup = command(0x8001, 0x144, &[], None, &[0, 0]);
+    assert!([0, 0x100].contains(&rc(&tpm.execute(Locality::ZERO, &startup))), "Startup");
+}
+
+/// TPM2_Sign and TPM2_RSA_Decrypt take the prime to divide the modulus.
+#[test]
+fn a_saved_rsa_key_whose_prime_does_not_divide_its_modulus_is_refused() {
+    let (mut tpm, platform) = started();
+    let (key, public) = primary(&mut tpm, RH_OWNER, RSA_KEY_TEMPLATE);
+    assert_eq!(evict(&mut tpm, RH_OWNER, key, SRK), 0);
+    flush(&mut tpm, key);
+    let n = modulus(&public);
+    let mut other = n.clone();
+    other[200] ^= 1;
+    refuses(&tpm, &platform, &n, &other, |tpm| {
+        start_if_stopped(tpm);
+        sign(tpm, SRK, &[7; 32], &[0x00, 0x14, 0x00, 0x0B], &NULL_TICKET);
+    });
 }

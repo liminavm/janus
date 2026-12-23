@@ -12,7 +12,7 @@ use crate::rc::{At, Fmt0, Fmt1, Rc};
 use crate::sequence::HashSequence;
 use crate::types::{
     EccPoint, EccScheme, KeyedHashScheme, MAX_ECC_KEY_BYTES, MAX_SYM_DATA, Name2b, Public,
-    PublicKind, RsaScheme, Secret, SensitiveCreate, SymDefObject, SymObject,
+    PublicKind, RsaPublic, RsaScheme, Secret, SensitiveCreate, SymDefObject, SymObject,
 };
 use crate::wire::{Blame as _, Buf, Reader, Writer};
 use zeroize::Zeroizing;
@@ -85,8 +85,8 @@ impl Marshal for Object {
 }
 
 /// Reading an object back checks what every holder of one relies on: its private part is of
-/// its public part's type (`TPM_RC_TYPE`), and an ECC private part is a valid scalar
-/// (`TPM_RC_KEY`).
+/// its public part's type (`TPM_RC_TYPE`), and it makes a private key where it is one: an ECC
+/// scalar in range, an RSA prime that divides the modulus (`TPM_RC_KEY`).
 impl Unmarshal for Object {
     fn read(r: &mut Reader<'_>) -> Result<Self, Fmt1> {
         let public = Public::read(r)?;
@@ -94,9 +94,12 @@ impl Unmarshal for Object {
         if sensitive.kind.selector() != public.kind.selector() {
             return Err(Fmt1::Type);
         }
-        if let SensitiveKind::Ecc(d) = &sensitive.kind
-            && EccPrivate::from_bytes(d.as_slice()).is_none()
-        {
+        let makes_a_key = match (&public.kind, &sensitive.kind) {
+            (_, SensitiveKind::Ecc(d)) => EccPrivate::from_bytes(d.as_slice()).is_some(),
+            (PublicKind::Rsa(r), SensitiveKind::Rsa(prime)) => rsa_private(r, prime).is_some(),
+            _ => true,
+        };
+        if !makes_a_key {
             return Err(Fmt1::Key);
         }
         let hierarchy = Hierarchy::read(r)?;
@@ -549,7 +552,7 @@ pub fn load(
                 return Err(key_size);
             }
             // CryptRsaLoadPrivateExponent: the prime must divide the modulus.
-            if RsaPrivate::from_prime(n, rsa_exponent_of(r.parms.exponent), p).is_none() {
+            if rsa_private(r, prime).is_none() {
                 return Err(binding);
             }
         }
@@ -564,25 +567,25 @@ pub fn load(
     Ok(Object { public, sensitive, hierarchy: parent.hierarchy, qualified_name })
 }
 
-/// The exponent an RSA public area's `exponent` field stands for: zero is 65537.
-fn rsa_exponent_of(e: u32) -> u32 {
-    if e == 0 { crypto::RSA_DEFAULT_EXPONENT } else { e }
+/// The key an RSA public area and the prime in its sensitive area make, if they make one. An
+/// exponent of zero stands for 65537.
+fn rsa_private(public: &RsaPublic, prime: &Secret<MAX_RSA_PRIME_BYTES>) -> Option<RsaPrivate> {
+    let e = match public.parms.exponent {
+        0 => crypto::RSA_DEFAULT_EXPONENT,
+        e => e,
+    };
+    RsaPrivate::from_prime(public.unique.as_slice(), e, prime.as_slice())
 }
 
 impl Object {
-    /// An RSA object's key. Its parts were checked to belong together when it was created or
-    /// loaded, so this is `None` only for an object that is not RSA.
+    /// An RSA object's key. Its parts were checked to belong together when it was created,
+    /// loaded or read back, so this is `None` only for an object that is not RSA.
     pub fn rsa(&self) -> Option<RsaPrivate> {
         let (PublicKind::Rsa(r), SensitiveKind::Rsa(p)) = (&self.public.kind, &self.sensitive.kind)
         else {
             return None;
         };
-        let key = RsaPrivate::from_prime(
-            r.unique.as_slice(),
-            rsa_exponent_of(r.parms.exponent),
-            p.as_slice(),
-        );
-        Some(key.expect("an RSA object's prime divides its modulus"))
+        Some(rsa_private(r, p).expect("an RSA object's prime divides its modulus"))
     }
 
     /// An ECC object's private key, likewise.

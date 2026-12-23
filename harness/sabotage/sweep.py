@@ -804,6 +804,13 @@ SABOTAGES = [
         'let mut auth = self.read_auth(&mut cmd, vec![Name2b::empty()])?;',
         'nv_read_public_answers_a_session_that_covers_the_indexs_name',
     ),
+    (
+        'a saved RSA key whose prime does not divide its modulus reads',
+        'src/object.rs',
+        '(PublicKind::Rsa(r), SensitiveKind::Rsa(prime)) => rsa_private(r, prime).is_some(),',
+        '(PublicKind::Rsa(r), SensitiveKind::Rsa(prime)) => rsa_private(r, prime).is_some() || true,',
+        'a_saved_rsa_key_whose_prime_does_not_divide_its_modulus_is_refused',
+    ),
 ]
 
 

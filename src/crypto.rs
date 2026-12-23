@@ -485,6 +485,21 @@ pub fn ecc_parameters(curve: crate::types::EccCurve, out: &mut crate::wire::Writ
     out.tpm2b(&[1]);
 }
 
+/// The key `rsa_derivation_is_pinned` derives, for a test that needs a real one without the
+/// time a generation takes.
+#[cfg(test)]
+pub const PINNED_RSA_MODULUS: &str = "ba38fbdef582c8b4132e8b75340adc9507cd70d772259fdda9c05011593aad13f589fedd0f27027892f448f8\
+     11c4267bd624226190d1fb2093ff49524b1f7810eaffaeac7824ca0d0bb58529feb27c947b54927337b8a952\
+     3fdfcfa97cd6ed643f152f23ed563785fb06dfcdc687256aab26afdcd294c92bfd8e11f01e6823cec0cbd5ec\
+     813a8ca53a5f6acbc83677b8744fbd62277ad363eb57434f1bafda8a2f581a7cbd1605f20f39eb2fbe2ce8eb\
+     bf7b33632e7b9326b56590a9e26a8fab5e10d0aa43dcba07c62d8c12494c658514c35e3f73609f6109847c96\
+     32d9dd891aee7d465e4574b208985b8219dbf03f9614e6ec8dc8733d574f0ea6ab284a7b";
+/// Its first prime.
+#[cfg(test)]
+pub const PINNED_RSA_PRIME: &str = "ec047eb4ae0379fc97171045d3d89ce4159ec60cc9f5c081577e35daf2f555d0a8c534a2189e1c6aaf89e663\
+     d11ef72aec92ae878dd274d73465f5db7d9ad09ed697b138a1f6e19b4bacc98f8aab5e6a14ffdbd6673c0c11\
+     30f4c54020f2b073ad3bd059cda34c6e4498a42144757bdea62fb79b0f931f9c0e1304357796a7ef";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,13 +510,8 @@ mod tests {
     fn rsa_derivation_is_pinned() {
         let mut drbg = Drbg::new(&[7; 32], b"probe", &[]);
         let k = RsaPrivate::generate(&mut drbg, RSA_DEFAULT_EXPONENT);
-        let pinned = "ba38fbdef582c8b4132e8b75340adc9507cd70d772259fdda9c05011593aad13f589fedd0f27027892f448f8\
-         11c4267bd624226190d1fb2093ff49524b1f7810eaffaeac7824ca0d0bb58529feb27c947b54927337b8a952\
-         3fdfcfa97cd6ed643f152f23ed563785fb06dfcdc687256aab26afdcd294c92bfd8e11f01e6823cec0cbd5ec\
-         813a8ca53a5f6acbc83677b8744fbd62277ad363eb57434f1bafda8a2f581a7cbd1605f20f39eb2fbe2ce8eb\
-         bf7b33632e7b9326b56590a9e26a8fab5e10d0aa43dcba07c62d8c12494c658514c35e3f73609f6109847c96\
-         32d9dd891aee7d465e4574b208985b8219dbf03f9614e6ec8dc8733d574f0ea6ab284a7b";
-        assert_eq!(k.modulus(), hex(pinned));
+        assert_eq!(k.modulus(), hex(PINNED_RSA_MODULUS));
+        assert_eq!(k.prime()[..], hex(PINNED_RSA_PRIME));
         // The stored prime brings the key back, and a prime that does not divide the modulus
         // does not.
         let again = RsaPrivate::from_prime(&k.modulus(), RSA_DEFAULT_EXPONENT, &k.prime()).unwrap();

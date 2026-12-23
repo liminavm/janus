@@ -216,6 +216,9 @@ mod tests {
     fn the_largest_payloads_are_the_bounds() {
         use crate::object::Object;
         use crate::session::Session;
+        let hex = |s: &str| -> Vec<u8> {
+            (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        };
         let mut o = Vec::new();
         // TPMT_PUBLIC: RSA, SHA-256, a signing key, a full policy, AES-128-CFB, RSASSA-SHA256,
         // 2048 bits, an explicit exponent, a full modulus.
@@ -223,14 +226,14 @@ mod tests {
         o.extend_from_slice(&[0xAA; 32]);
         o.extend_from_slice(&[0x00, 0x06, 0x00, 0x80, 0x00, 0x43, 0x00, 0x14, 0x00, 0x0B]);
         o.extend_from_slice(&[0x08, 0x00, 0x00, 0x01, 0x00, 0x01, 0x01, 0x00]);
-        o.extend_from_slice(&[0xBB; 256]);
+        o.extend(hex(crypto::PINNED_RSA_MODULUS));
         // TPMT_SENSITIVE: RSA, a full authValue and seed, a full prime.
         o.extend_from_slice(&[0x00, 0x01, 0x00, 0x20]);
         o.extend_from_slice(&[0xCC; 32]);
         o.extend_from_slice(&[0x00, 0x20]);
         o.extend_from_slice(&[0xDD; 32]);
         o.extend_from_slice(&[0x00, 0x80]);
-        o.extend_from_slice(&[0xEE; 128]);
+        o.extend(hex(crypto::PINNED_RSA_PRIME));
         // The hierarchy and a full qualified name.
         o.extend_from_slice(&[0x40, 0x00, 0x00, 0x01, 0x00, 0x22, 0x00, 0x0B]);
         o.extend_from_slice(&[0xFF; 32]);

@@ -136,16 +136,16 @@ pub struct Failure {
 }
 
 struct Carried {
-    platform_auth: AuthValue,
-    reset: ResetState,
+    platform_auth: Box<AuthValue>,
+    reset: Box<ResetState>,
 }
 
 /// After `TPM2_Startup`.
 pub struct Running {
     pcrs: Pcrs,
     /// Set to the empty value by every Startup but a Resume.
-    platform_auth: AuthValue,
-    reset: ResetState,
+    platform_auth: Box<AuthValue>,
+    reset: Box<ResetState>,
     objects: Objects,
     /// Slots the persistent objects this command names occupy while it runs: the reference
     /// copies each into a free transient slot for the command (`ObjectLoadEvict`).
@@ -153,7 +153,9 @@ pub struct Running {
 }
 
 pub struct Tpm<S> {
-    persistent: Persistent,
+    /// Boxed, as is every part of a stage that holds secrets: a change of stage moves the box
+    /// and not what is in it, which would stay behind in the memory it was moved from.
+    persistent: Box<Persistent>,
     clocks: Clocks,
     /// Kept apart from [`Persistent`] so the authorization check can update it while it reads
     /// an authorization value from there.
@@ -240,14 +242,14 @@ fn write_reset(w: &mut Writer, reset: &ResetState) {
     w.u64(reset.object_sequence);
 }
 
-fn read_reset(r: &mut Reader<'_>) -> Result<ResetState, Fmt1> {
-    Ok(ResetState {
+fn read_reset(r: &mut Reader<'_>) -> Result<Box<ResetState>, Fmt1> {
+    Ok(Box::new(ResetState {
         null: NullSecrets::read(r)?,
         sessions: SessionTable::read_live(r)?,
         clear_count: r.u32()?,
         restart_count: r.u32()?,
         object_sequence: r.u64()?,
-    })
+    }))
 }
 
 fn write_carried(w: &mut Writer, carried: Option<&Carried>) {
@@ -269,7 +271,7 @@ fn read_carried(r: &mut Reader<'_>, shut_with_state: bool) -> Result<Option<Box<
         0 if shut_with_state => Err(Fmt1::Value),
         0 => Ok(None),
         1 => {
-            let platform_auth = AuthValue::read(r)?;
+            let platform_auth = Box::new(AuthValue::read(r)?);
             let reset = read_reset(r)?;
             if reset.sessions.has_loaded() {
                 return Err(Fmt1::Value);
@@ -303,7 +305,7 @@ fn read_lifecycle(r: &mut Reader<'_>, now: u64) -> Result<Lifecycle, Fmt1> {
     let time = r.u64()?;
     let to_test = ToTest::read(r)?;
     let shut_with_state = matches!(orderly, Some(Orderly::State(_)));
-    let persistent = Persistent {
+    let persistent = Box::new(Persistent {
         owner_auth,
         endorsement_auth,
         lockout_auth,
@@ -315,7 +317,7 @@ fn read_lifecycle(r: &mut Reader<'_>, now: u64) -> Result<Lifecycle, Fmt1> {
         evicted,
         nv,
         orderly,
-    };
+    });
     let clocks = Clocks { last: now, time };
     Ok(match stage {
         0 => {
@@ -325,7 +327,7 @@ fn read_lifecycle(r: &mut Reader<'_>, now: u64) -> Result<Lifecycle, Fmt1> {
         }
         1 => {
             let pcrs = Pcrs::load(r)?;
-            let platform_auth = AuthValue::read(r)?;
+            let platform_auth = Box::new(AuthValue::read(r)?);
             let reset = read_reset(r)?;
             let objects = Objects::read(r)?;
             let stage = Running { pcrs, platform_auth, reset, objects, borrowed: Cell::new(0) };
@@ -353,7 +355,7 @@ impl<P: Platform> Janus<P> {
     /// A newly manufactured TPM, as after `_TPM_Init`: new primary seeds and proofs, empty
     /// authorization values, waiting for `TPM2_Startup`.
     pub fn manufacture(mut platform: P) -> Self {
-        let persistent = Persistent {
+        let persistent = Box::new(Persistent {
             owner_auth: AuthValue::empty(),
             endorsement_auth: AuthValue::empty(),
             lockout_auth: AuthValue::empty(),
@@ -368,7 +370,7 @@ impl<P: Platform> Janus<P> {
             // orderly (`TPM_Manufacture` writes `orderlyState = TPM_SU_CLEAR`): its clock is
             // safe and no dictionary-attack failure is counted.
             orderly: Some(Orderly::Clear),
-        };
+        });
         let now = platform.now_ms();
         let tpm = Tpm {
             persistent,
@@ -415,15 +417,15 @@ impl<P: Platform> Janus<P> {
                 Lifecycle::Initialized(t) => (
                     &t.persistent,
                     &t.lockout,
-                    t.stage.carried.as_deref().map(|c| (&c.platform_auth, &c.reset)),
+                    t.stage.carried.as_deref().map(|c| (&*c.platform_auth, &*c.reset)),
                 ),
                 Lifecycle::Running(t) => {
-                    (&t.persistent, &t.lockout, Some((&t.stage.platform_auth, &t.stage.reset)))
+                    (&t.persistent, &t.lockout, Some((&*t.stage.platform_auth, &*t.stage.reset)))
                 }
                 Lifecycle::Failure(t) => (
                     &t.persistent,
                     &t.lockout,
-                    t.stage.carried.as_deref().map(|c| (&c.platform_auth, &c.reset)),
+                    t.stage.carried.as_deref().map(|c| (&*c.platform_auth, &*c.reset)),
                 ),
             };
         let mut w = Writer::new();
@@ -478,14 +480,14 @@ impl<P: Platform> Janus<P> {
             1 => (Some(Orderly::Clear), None),
             2 => {
                 let pcrs = Pcrs::load(&mut r).map_err(invalid)?;
-                let platform_auth = AuthValue::read(&mut r).map_err(invalid)?;
-                let reset = ResetState {
+                let platform_auth = Box::new(AuthValue::read(&mut r).map_err(invalid)?);
+                let reset = Box::new(ResetState {
                     null: NullSecrets::read(&mut r).map_err(invalid)?,
                     sessions: SessionTable::read(&mut r).map_err(invalid)?,
                     clear_count: r.u32().map_err(invalid)?,
                     restart_count: r.u32().map_err(invalid)?,
                     object_sequence: r.u64().map_err(invalid)?,
-                };
+                });
                 (
                     Some(Orderly::State(Box::new(pcrs))),
                     Some(Box::new(Carried { platform_auth, reset })),
@@ -494,7 +496,7 @@ impl<P: Platform> Janus<P> {
             _ => return Err(StateError::Invalid),
         };
         r.finish().map_err(invalid)?;
-        let persistent = Persistent {
+        let persistent = Box::new(Persistent {
             owner_auth,
             endorsement_auth,
             lockout_auth,
@@ -506,7 +508,7 @@ impl<P: Platform> Janus<P> {
             evicted,
             nv,
             orderly,
-        };
+        });
         let now = platform.now_ms();
         let tpm = Tpm {
             persistent,
@@ -797,13 +799,14 @@ impl Tpm<Initialized> {
                 reset.clear_count = reset.clear_count.wrapping_add(1);
                 reset.restart_count = reset.restart_count.wrapping_add(1);
                 self.persistent.nv.startup(false);
-                (Pcrs::restart(&saved, locality), AuthValue::empty(), reset)
+                (Pcrs::restart(&saved, locality), Box::new(AuthValue::empty()), reset)
             }
             (StartupType::Clear, _, _) => {
                 // A restored state may hold any count; the reference's counter wraps.
                 self.persistent.reset_count = self.persistent.reset_count.wrapping_add(1);
                 self.persistent.nv.startup(true);
-                (Pcrs::reset(locality), AuthValue::empty(), ResetState::new(platform))
+                let reset = Box::new(ResetState::new(platform));
+                (Pcrs::reset(locality), Box::new(AuthValue::empty()), reset)
             }
         };
         if !was_orderly {
@@ -1850,7 +1853,7 @@ impl Tpm<Running> {
             HierarchyAuth::Lockout => &mut self.persistent.lockout_auth,
             HierarchyAuth::Platform => {
                 self.persistent.orderly = None;
-                &mut self.stage.platform_auth
+                &mut *self.stage.platform_auth
             }
         };
         *slot = new;

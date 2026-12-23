@@ -121,12 +121,25 @@ fn sealed_data_is_wiped_from_its_creation_to_its_unsealing() {
 fn a_saved_tpm_leaves_none_of_its_secrets_behind() {
     let mut tpm = started();
     send(&mut tpm, "HierarchyChangeAuth", &command(0x129, &[OWNER], Some(b""), &tpm2b(SECRET)));
+    // The platform hierarchy's is kept apart from the rest, with what a Resume carries.
+    let platform = command(0x129, &[0x4000_000C], Some(b""), &tpm2b(SECRET));
+    send(&mut tpm, "HierarchyChangeAuth", &platform);
     let state = watch("state", SECRET, || tpm.state());
     let snapshot = watch("snapshot", SECRET, || tpm.snapshot());
     for saved in [&state, &snapshot] {
         assert!(saved.windows(SECRET.len()).any(|w| w == SECRET), "the secret is in it");
     }
 
+    // Every stage the TPM passes through: stopped, refused a Startup, running, resumed.
+    watch("_TPM_Init", SECRET, || tpm.init());
+    let refused = watch("a refused Startup", SECRET, || {
+        tpm.execute(Locality::new(4).unwrap(), &command(0x144, &[], None, &[0, 0]))
+    });
+    assert_eq!(refused[6..10], [0, 0, 0x09, 0x07], "TPM_RC_LOCALITY");
+    send(&mut tpm, "Startup", &command(0x144, &[], None, &[0, 0]));
+    send(&mut tpm, "Shutdown(STATE)", &command(0x145, &[], None, &[0, 1]));
+    watch("_TPM_Init", SECRET, || tpm.init());
+    send(&mut tpm, "Startup(STATE)", &command(0x144, &[], None, &[0, 1]));
     watch("dropping the TPM", SECRET, || drop(tpm));
     watch("restore", SECRET, || Janus::restore(Counting(0), &state).map(|_| ())).unwrap();
     watch("resume", SECRET, || Janus::resume(Counting(0), &snapshot).map(|_| ())).unwrap();

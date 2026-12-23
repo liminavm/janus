@@ -889,6 +889,13 @@ SABOTAGES = [
         'let mut params = Zeroizing::new(params.to_vec().clone());',
         'wipe:a_hierarchys_new_authorization_is_wiped',
     ),
+    (
+        'a reset leaves the persistent secrets in the memory they were in',
+        'src/tpm.rs',
+        '        let Tpm { persistent, clocks, lockout, to_test, stage } = self;\n',
+        '        let Tpm { persistent, clocks, lockout, to_test, stage } = self;\n        let persistent = Box::new(*persistent);\n',
+        'wipe:a_saved_tpm_leaves_none_of_its_secrets_behind',
+    ),
 ]
 
 

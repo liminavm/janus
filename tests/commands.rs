@@ -1074,6 +1074,14 @@ fn the_clock_is_saved_at_the_interval_the_tpm_reports() {
     now.set(interval);
     read_clock(&mut tpm);
     assert_ne!(tpm.state(), before, "not saved when the interval was over");
+    // A caller that brings the clocks up to date first sees a read change nothing.
+    now.set(2 * interval);
+    let before = tpm.state();
+    tpm.advance_clocks();
+    let advanced = tpm.state();
+    assert_ne!(advanced, before);
+    read_clock(&mut tpm);
+    assert_eq!(tpm.state(), advanced);
 }
 
 /// The state changes when NV would be written and not otherwise, so a device that writes it

@@ -645,6 +645,21 @@ impl<P: Platform> Janus<P> {
         }
     }
 
+    /// Brings `Clock` and the lockout's recovery up to the present, as every command does before
+    /// anything else. Either can change [`Janus::state`] by itself, so a caller that wants to know
+    /// what a command changed calls this before it looks.
+    pub fn advance_clocks(&mut self) {
+        let now = self.platform.now_ms();
+        match self.lifecycle.as_mut().expect("the TPM is between stages") {
+            Lifecycle::Initialized(t) => t.tick(now),
+            Lifecycle::Running(t) => {
+                t.tick(now);
+                t.lockout.self_heal(t.time());
+            }
+            Lifecycle::Failure(_) => {}
+        }
+    }
+
     fn dispatch(&mut self, locality: Locality, bytes: &[u8]) -> Result<Vec<u8>, Rc> {
         // In failure mode not even the frame is checked as usual: the reference answers
         // before it parses anything (`TpmFailureMode`).
@@ -652,16 +667,8 @@ impl<P: Platform> Janus<P> {
             return Ok(selftest::failure_answer(t.stage.failed, bytes));
         }
         let cmd = command::frame(bytes)?;
-        let now = self.platform.now_ms();
+        self.advance_clocks();
         let mut lifecycle = self.lifecycle.take().expect("the TPM is between stages");
-        match &mut lifecycle {
-            Lifecycle::Initialized(t) => t.tick(now),
-            Lifecycle::Running(t) => {
-                t.tick(now);
-                t.lockout.self_heal(t.time());
-            }
-            Lifecycle::Failure(_) => unreachable!("failure mode answered above"),
-        }
         // Each family a command may use is tested before the command reads anything, so a
         // failure leaves the state as it was (the reference commits nothing from a command
         // that entered failure mode).

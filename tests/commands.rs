@@ -1084,6 +1084,20 @@ fn the_clock_is_saved_at_the_interval_the_tpm_reports() {
     assert_eq!(tpm.state(), advanced);
 }
 
+/// Between two commands none is running, whatever the last one used: a persistent object takes a
+/// slot only for as long as its command does.
+#[test]
+fn a_snapshot_follows_a_command_that_used_a_persistent_object() {
+    let (mut tpm, _) = clocked_started(0);
+    let primary = ok_on(&mut tpm, &create_primary(OWNER, &PARENT));
+    let primary = u32::from_be_bytes(primary[10..14].try_into().unwrap());
+    assert_eq!(exec(&mut tpm, &evict(primary, 0x8100_0001)), 0);
+    let read_public = cmd(NO_SESSIONS, 0x173, &0x8100_0001u32.to_be_bytes());
+    assert_eq!(exec(&mut tpm, &read_public), 0);
+    let mut resumed = Janus::resume(Zero, &tpm.snapshot()).expect("the snapshot resumes");
+    assert_eq!(exec(&mut resumed, &read_public), 0);
+}
+
 /// The state changes when NV would be written and not otherwise, so a device that writes it
 /// whenever it differs writes only then.
 #[test]

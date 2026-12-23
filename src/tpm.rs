@@ -709,6 +709,8 @@ impl<P: Platform> Janus<P> {
             }
             Lifecycle::Running(mut tpm) => {
                 let r = tpm.execute(&mut self.platform, locality, cmd);
+                // The slots its persistent objects took are free again.
+                tpm.stage.borrowed.set(0);
                 // Only TPM2_SelfTest tests here; what it found wrong is the response.
                 match tpm.to_test.failed() {
                     Some(failed) => {
@@ -975,7 +977,6 @@ impl Tpm<Running> {
         let tag = cmd.tag;
         let cc = cmd.cc;
         let attributes = cc.attributes();
-        self.stage.borrowed.set(0);
         // Each arm classifies the handles (TPM_RC_VALUE at the handle), checks that what they
         // name is loaded (TPM_RC_REFERENCE_Hn / TPM_RC_HANDLE), then reads the authorization
         // area, authorizes the handles that need it, and reads the parameters; the reference's

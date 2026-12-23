@@ -365,6 +365,13 @@ SABOTAGES = [
         "the_clock_runs_while_the_tpm_does_and_time_since_init",
     ),
     (
+        "a command keeps the slots of its persistent objects",
+        "src/tpm.rs",
+        "                tpm.stage.borrowed.set(0);\n",
+        "",
+        "a_snapshot_follows_a_command_that_used_a_persistent_object",
+    ),
+    (
         "a persistent object borrows no transient slot",
         "src/tpm.rs",
         "                self.stage.borrowed.set(self.stage.borrowed.get() + 1);\n",

@@ -37,6 +37,18 @@ The list is short because the project is young. Add to it from defects janus has
   counted as caught (d155719), and an aborted test counted as no witness at all (b4fc67d).
   *Closes it:* a witness counts only if it is seen to have run.
 
+- **A decoder that checks less than later code relies on.** A state file or snapshot with an RSA
+  prime that does not divide its modulus, an extend index of the wrong size, or a saved session
+  newer than any save loaded, and a later command panicked (5c2504e, 61e0fa9, a3c215e). *Closes it:*
+  the decoder and the command that makes the value share one function, and the `state` and
+  `snapshot` fuzz targets send commands to what they restored.
+- **A name given by hand beside a table that knows it.** `NV_ReadPublic` left its index out of the
+  cpHash, so every session on it failed (c63012a). *Closes it:* `read_auth` checks in every
+  test that a command gives as many names as the command table gives it handles.
+- **A secret wiped in its type and copied on the way there.** Buffers that grew, decrypted
+  parameters and a change of the TPM's stage left secrets in freed memory (83dcd30, e380955).
+  *Closes it:* `harness/wipe` looks for them in every block as it is freed.
+
 ## Deliberate exceptions
 
 - **Fewer key sizes and curves than swtpm.** janus refuses RSA-1024, RSA-3072 and every curve but

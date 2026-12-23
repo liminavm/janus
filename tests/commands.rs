@@ -1059,6 +1059,23 @@ fn a_state_saved_without_a_shutdown_restores_as_a_power_loss() {
     assert_eq!(da_state(&mut back).0[0], 1);
 }
 
+/// TPM_PT_CLOCK_UPDATE is how far a power loss can set Clock back, so it must be the interval
+/// Clock is saved at.
+#[test]
+fn the_clock_is_saved_at_the_interval_the_tpm_reports() {
+    let (mut tpm, now) = clocked_started(0);
+    let rsp = ok_on(&mut tpm, &cmd(NO_SESSIONS, 0x17A, &get_capability(6, 0x119, 1)));
+    assert_eq!(rsp[19..23], 0x119u32.to_be_bytes());
+    let interval = u64::from(u32::from_be_bytes(rsp[23..27].try_into().unwrap()));
+    let before = tpm.state();
+    now.set(interval - 1);
+    read_clock(&mut tpm);
+    assert_eq!(tpm.state(), before, "saved before the interval was over");
+    now.set(interval);
+    read_clock(&mut tpm);
+    assert_ne!(tpm.state(), before, "not saved when the interval was over");
+}
+
 /// The state changes when NV would be written and not otherwise, so a device that writes it
 /// whenever it differs writes only then.
 #[test]

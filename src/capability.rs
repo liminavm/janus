@@ -6,10 +6,12 @@ use crate::alg::{HASHES, MAX_DIGEST};
 use crate::cc::IMPLEMENTED;
 use crate::context::{MAX_OBJECT_CONTEXT, MAX_SESSION_CONTEXT};
 use crate::handle::{ht, rh};
+use crate::nv::{MAX_NV_BUFFER_SIZE, MAX_NV_INDEX_SIZE};
 use crate::object::{MAX_LOADED_OBJECTS, MAX_PERSISTENT_OBJECTS};
 use crate::pcr::{self, PCR_COUNT, PCR_SELECT_SIZE, Selection};
 use crate::rc::{At, Fmt1, Rc};
 use crate::session::{CONTEXT_GAP_MAX, MAX_ACTIVE_SESSIONS, MAX_LOADED_SESSIONS};
+use crate::tpm::{CLOCK_SAVE_INTERVAL, MAX_BUFFER};
 use crate::wire::Writer;
 
 /// `TPM_CAP` values.
@@ -70,13 +72,13 @@ const fn chars(s: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*s)
 }
 
-/// The fixed properties, in `TPM_PT` order. Values for things the engine does not have yet
-/// (contexts, NV) are the bounds those features will be built to.
 /// The value of fixed property `pt`, if the TPM has it.
 pub fn fixed(pt: u32) -> Option<u32> {
     FIXED.iter().find(|(t, _)| *t == pt).map(|(_, v)| *v)
 }
 
+/// The fixed properties, in `TPM_PT` order. A limit the engine enforces is the constant it
+/// enforces it with.
 const FIXED: &[(u32, u32)] = &[
     (0x100, chars(b"2.0\0")),               // FAMILY_INDICATOR
     (0x101, 0),                             // LEVEL
@@ -91,7 +93,7 @@ const FIXED: &[(u32, u32)] = &[
     (0x10A, 0),                             // VENDOR_TPM_TYPE
     (0x10B, 0x0001_0000),                   // FIRMWARE_VERSION_1
     (0x10C, 0),                             // FIRMWARE_VERSION_2
-    (0x10D, 1024),                          // INPUT_BUFFER
+    (0x10D, MAX_BUFFER as u32),             // INPUT_BUFFER
     (0x10E, MAX_LOADED_OBJECTS as u32),     // HR_TRANSIENT_MIN
     (0x10F, MAX_PERSISTENT_OBJECTS as u32), // HR_PERSISTENT_MIN
     (0x110, MAX_LOADED_SESSIONS as u32),    // HR_LOADED_MIN
@@ -100,9 +102,9 @@ const FIXED: &[(u32, u32)] = &[
     (0x113, PCR_SELECT_SIZE as u32),        // PCR_SELECT_MIN
     (0x114, CONTEXT_GAP_MAX as u32),        // CONTEXT_GAP_MAX
     (0x116, 0),                             // NV_COUNTERS_MAX
-    (0x117, 2048),                          // NV_INDEX_MAX
+    (0x117, MAX_NV_INDEX_SIZE as u32),      // NV_INDEX_MAX
     (0x118, 0x6),                           // MEMORY: objects copied to RAM, shared RAM
-    (0x119, 1 << 12),                       // CLOCK_UPDATE
+    (0x119, CLOCK_SAVE_INTERVAL),           // CLOCK_UPDATE
     (0x11A, crate::alg::id::SHA256 as u32), // CONTEXT_HASH
     (0x11B, crate::alg::id::AES as u32),    // CONTEXT_SYM
     (0x11C, 128),                           // CONTEXT_SYM_SIZE: AES-128
@@ -121,7 +123,7 @@ const FIXED: &[(u32, u32)] = &[
     (0x129, IMPLEMENTED.len() as u32),      // TOTAL_COMMANDS
     (0x12A, IMPLEMENTED.len() as u32),      // LIBRARY_COMMANDS
     (0x12B, 0),                             // VENDOR_COMMANDS
-    (0x12C, 1024),                          // NV_BUFFER_MAX
+    (0x12C, MAX_NV_BUFFER_SIZE as u32),     // NV_BUFFER_MAX
     (0x12D, 0),                             // MODES
     (0x12E, MAX_CAP_BUFFER),                // MAX_CAP_BUFFER
 ];
@@ -131,7 +133,8 @@ fn variable(v: &Variable) -> Vec<(u32, u32)> {
         | ((v.endorsement_auth_set as u32) << 1)
         | ((v.lockout_auth_set as u32) << 2)
         | ((v.in_lockout as u32) << 9);
-    // phEnable, shEnable, ehEnable, phEnableNV: no command can clear them yet.
+    // phEnable, shEnable, ehEnable, phEnableNV: TPM2_HierarchyControl, which clears them, is
+    // not implemented.
     let startup_clear = 0xF | ((v.orderly as u32) << 31);
     let loaded = v.loaded_sessions.len() as u32;
     let active = loaded + v.saved_sessions.len() as u32;

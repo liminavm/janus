@@ -42,6 +42,10 @@ The list is short because the project is young. Add to it from defects janus has
 - **Fewer key sizes and curves than swtpm.** janus refuses RSA-1024, RSA-3072 and every curve but
   P-256, with the codes the reference gives for a size or curve it was built without. *Pinned by*
   `test_parms_accepts_what_janus_implements`.
+- **The clock is saved every 2^22 ms, about 70 minutes, and TPM_PT_CLOCK_UPDATE says so.** That is
+  the reference's `NV_CLOCK_UPDATE_INTERVAL`; swtpm's build uses 2^12. Every save makes the device
+  write the state file while a command waits. *Pinned by*
+  `the_clock_is_saved_at_the_interval_the_tpm_reports`.
 - **The corpus replay stops at a session salted to swtpm's key**, whose private half only swtpm has.
   `tests/sessions.rs` takes over from there, with a client written from the specification.
 - **`zeroize` is held at 1.9.1**, since Kani cannot model the barrier in 1.9.2 (`CLAUDE.md`,

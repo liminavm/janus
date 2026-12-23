@@ -234,7 +234,7 @@ SABOTAGES = [
     (
         'data that starts like an attestation gets a hash ticket',
         'src/tpm.rs',
-        'data.starts_with(&TPM_GENERATED_VALUE.to_be_bytes())',
+        'data.starts_with(&generated)',
         'data.starts_with(&[0xA5u8; 4])',
         'hash_tickets_only_what_the_tpm_could_not_have_produced',
     ),
@@ -895,6 +895,13 @@ SABOTAGES = [
         '        let Tpm { persistent, clocks, lockout, to_test, stage } = self;\n',
         '        let Tpm { persistent, clocks, lockout, to_test, stage } = self;\n        let persistent = Box::new(*persistent);\n',
         'wipe:a_saved_tpm_leaves_none_of_its_secrets_behind',
+    ),
+    (
+        'the TPM reports another clock interval than it saves at',
+        'src/capability.rs',
+        '(0x119, CLOCK_SAVE_INTERVAL),',
+        '(0x119, 1 << 12),',
+        'the_clock_is_saved_at_the_interval_the_tpm_reports',
     ),
 ]
 

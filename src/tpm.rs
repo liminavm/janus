@@ -173,23 +173,25 @@ struct Clocks {
     time: u64,
 }
 
-/// `Clock` is saved to NV when it crosses a multiple of 2^22 ms (`NV_CLOCK_UPDATE_INTERVAL`).
-const CLOCK_SAVE_INTERVAL: u64 = 1 << 22;
+/// `Clock` is saved to NV when it crosses a multiple of this many milliseconds
+/// (`NV_CLOCK_UPDATE_INTERVAL`), which `TPM_PT_CLOCK_UPDATE` reports.
+pub const CLOCK_SAVE_INTERVAL: u32 = 1 << 22;
 
 impl<S> Tpm<S> {
-    /// Advances `Clock` to the platform's `now`.
     /// `Time`: milliseconds since `_TPM_Init`.
     fn time(&self) -> u64 {
         self.clocks.time
     }
 
+    /// Advances `Clock` to the platform's `now`.
     fn tick(&mut self, now: u64) {
         let elapsed = now.saturating_sub(self.clocks.last);
         self.clocks.last = self.clocks.last.max(now);
         self.clocks.time = self.clocks.time.saturating_add(elapsed);
         let before = self.persistent.clock;
         self.persistent.clock = before.saturating_add(elapsed);
-        if self.persistent.clock / CLOCK_SAVE_INTERVAL > before / CLOCK_SAVE_INTERVAL {
+        let interval = u64::from(CLOCK_SAVE_INTERVAL);
+        if self.persistent.clock / interval > before / interval {
             self.persistent.clock_safe = true;
             self.persistent.saved_clock = SavedClock { clock: self.persistent.clock, safe: true };
         }
@@ -918,12 +920,11 @@ const MAX_ENCRYPTED_SECRET: usize = 256;
 const ST_CREATION: u16 = 0x8021;
 /// The OAEP label of a salt encrypted to an RSA key (`SECRET_KEY`), its NUL included.
 const SECRET_LABEL: &[u8] = b"SECRET\0";
-/// `TPM_GENERATED_VALUE`, which starts every structure the TPM signs.
-const TPM_GENERATED_VALUE: u32 = 0xFF54_4347;
+
 /// `TPM_ALG_NULL`, a primary object's parent nameAlg.
 const NULL_ALG: u16 = crate::alg::id::NULL;
 /// `MAX_DIGEST_BUFFER`.
-const MAX_BUFFER: usize = 1024;
+pub const MAX_BUFFER: usize = 1024;
 
 /// What a new object's creation data is made from, beside the object and its parent.
 struct Creation {
@@ -2216,7 +2217,8 @@ impl Tpm<Running> {
         digest: &[u8],
         data: &[u8],
     ) -> HashCheck {
-        if hierarchy == Hierarchy::Null || data.starts_with(&TPM_GENERATED_VALUE.to_be_bytes()) {
+        let generated = sequence::TPM_GENERATED_VALUE.to_be_bytes();
+        if hierarchy == Hierarchy::Null || data.starts_with(&generated) {
             return HashCheck { hierarchy: crate::handle::rh::NULL, digest: Vec::new() };
         }
         HashCheck {

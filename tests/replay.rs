@@ -731,11 +731,12 @@ fn compare_capability(
             }
         }
         // Properties: the same properties in the same order, and the same values except the
-        // ones that describe the implementation rather than the interface.
+        // ones that describe the implementation rather than the interface. 0x119, the clock's
+        // save interval, is the reference's in janus and shorter in swtpm (REVIEW.md).
         6 => {
             const VENDOR: &[u32] = &[
-                0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x108, 0x109, 0x10A, 0x10B, 0x10C, 0x11A,
-                0x11C, 0x120, 0x121, 0x122, 0x125, 0x128, 0x129, 0x12A,
+                0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x108, 0x109, 0x10A, 0x10B, 0x10C, 0x119,
+                0x11A, 0x11C, 0x120, 0x121, 0x122, 0x125, 0x128, 0x129, 0x12A,
             ];
             let (o, t) = (entries(ours, 8), entries(theirs, 8));
             if o.len() != t.len() || ours[10] != theirs[10] {

@@ -15,7 +15,7 @@ use crate::marshal::{Marshal, Unmarshal};
 use crate::rc::{At, Fmt0, Fmt1, Rc};
 use crate::session::AuthValue;
 use crate::types::{Digest2b, Name2b};
-use crate::wire::{Reader, Writer};
+use crate::wire::{Blame as _, Reader, Writer};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
@@ -130,6 +130,17 @@ impl NvPublic {
         w.bytes(digest.as_slice());
         Name2b::from_slice(&w.into_vec()).expect("a name is at most a TPMT_HA")
     }
+
+    /// The index is of a type janus implements (`TPM_RC_ATTRIBUTES`) and of a size that type
+    /// may have (`TPM_RC_SIZE`): an extend index holds exactly one digest. Every index in an
+    /// [`NvStore`] passed this, whether it was defined or read from a state file.
+    fn check_type(&self) -> Result<(), Fmt1> {
+        let size_ok = match self.attributes.kind().ok_or(Fmt1::Attributes)? {
+            NvType::Ordinary => self.data_size <= MAX_NV_INDEX_SIZE,
+            NvType::Extend => usize::from(self.data_size) == self.name_alg.size(),
+        };
+        if size_ok { Ok(()) } else { Err(Fmt1::Size) }
+    }
 }
 
 /// A defined index.
@@ -220,16 +231,7 @@ impl NvStore {
         if auth.key_material().len() > digest {
             return refuse(Fmt1::Size, BLAME_AUTH);
         }
-        let Some(kind) = attrs.kind() else {
-            return refuse(Fmt1::Attributes, BLAME_PUBLIC);
-        };
-        let size_ok = match kind {
-            NvType::Ordinary => public.data_size <= MAX_NV_INDEX_SIZE,
-            NvType::Extend => usize::from(public.data_size) == digest,
-        };
-        if !size_ok {
-            return refuse(Fmt1::Size, BLAME_PUBLIC);
-        }
+        public.check_type().at(BLAME_PUBLIC)?;
         if attrs.written() || attrs.write_locked() || attrs.read_locked() {
             return refuse(Fmt1::Attributes, BLAME_PUBLIC);
         }
@@ -395,8 +397,9 @@ impl NvStore {
         }
     }
 
-    /// No more indexes than the TPM holds, each of a type janus implements, in ascending order
-    /// as `save` writes them, so each is defined once and a state reads back to the same bytes.
+    /// No more indexes than the TPM holds, each of a type and size `define` allows, in
+    /// ascending order as `save` writes them, so each is defined once and a state reads back to
+    /// the same bytes.
     pub fn load(r: &mut Reader<'_>) -> Result<Self, Fmt1> {
         let n = r.u32()? as usize;
         if n > MAX_NV_INDEXES {
@@ -405,9 +408,7 @@ impl NvStore {
         let mut indexes = BTreeMap::new();
         for _ in 0..n {
             let public = NvPublic::read(r)?;
-            if public.attributes.kind().is_none() {
-                return Err(Fmt1::Attributes);
-            }
+            public.check_type()?;
             let auth = AuthValue::read(r)?;
             let data = Zeroizing::new(r.bytes(usize::from(public.data_size))?.to_vec());
             let index = public.index;

@@ -492,7 +492,7 @@ SABOTAGES = [
     (
         "an extend index may be any size",
         "src/nv.rs",
-        "            NvType::Extend => usize::from(public.data_size) == digest,",
+        "            NvType::Extend => usize::from(self.data_size) == self.name_alg.size(),",
         "            NvType::Extend => true,",
         "nv_define_space_refuses_in_the_reference_order",
     ),
@@ -810,6 +810,13 @@ SABOTAGES = [
         '(PublicKind::Rsa(r), SensitiveKind::Rsa(prime)) => rsa_private(r, prime).is_some(),',
         '(PublicKind::Rsa(r), SensitiveKind::Rsa(prime)) => rsa_private(r, prime).is_some() || true,',
         'a_saved_rsa_key_whose_prime_does_not_divide_its_modulus_is_refused',
+    ),
+    (
+        'a saved NV index may be of any type and size',
+        'src/nv.rs',
+        '            public.check_type()?;\n',
+        '',
+        'a_saved_extend_index_that_is_not_one_digest_is_refused',
     ),
 ]
 

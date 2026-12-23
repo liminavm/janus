@@ -1556,3 +1556,21 @@ fn a_saved_rsa_key_whose_prime_does_not_divide_its_modulus_is_refused() {
         sign(tpm, SRK, &[7; 32], &[0x00, 0x14, 0x00, 0x0B], &NULL_TICKET);
     });
 }
+
+/// TPM2_NV_Extend puts a digest in the index, whatever size the index is.
+#[test]
+fn a_saved_extend_index_that_is_not_one_digest_is_refused() {
+    let (mut tpm, platform) = started();
+    let index = 0x0150_0000;
+    let extend = |size| nv_public(index, 0x0006_0046, &[], size);
+    assert_eq!(nv_define(&mut tpm, RH_OWNER, b"", &extend(32)), 0);
+    // The public area, an empty authValue, then `dataSize` bytes of data.
+    let saved = [&extend(32)[..], &[0; 2 + 32]].concat();
+    for size in [8u16, 33] {
+        let other = [&extend(size)[..], &[0; 2], &vec![0; size.into()]].concat();
+        refuses(&tpm, &platform, &saved, &other, |tpm| {
+            start_if_stopped(tpm);
+            nv_extend(tpm, index, index, b"", b"data");
+        });
+    }
+}

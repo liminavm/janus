@@ -48,7 +48,7 @@ pub const MAX_SESSION_CONTEXT: usize = 8 + 4 + 4 + 2 + INTEGRITY_SIZE + 2 + 8 + 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SavedHandle {
     Object,
-    /// A hash or event sequence object. None can be saved yet.
+    /// A hash or event sequence object.
     Sequence,
     /// An object with `stClear`, whose context also dies at TPM Restart.
     StClear,

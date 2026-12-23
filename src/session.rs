@@ -2,9 +2,11 @@
 
 //! Sessions, and the authorization of a command.
 //!
-//! A command handler that acts on an entity needing authorization takes an [`Authorized`] for
-//! it, and only [`Authorization::authorize`] makes one, after the session for that handle has
-//! been checked. A handler cannot forget the check because it cannot get the entity without it.
+//! Only [`Authorization::authorize`] makes an [`Authorized`], after the session for that handle
+//! has been checked, and [`Authorization::finish`], which every handler calls for its
+//! parameters, panics if a handle that needs authorization was never checked. The types do not
+//! go further: a handler can still name the entity by its handle, so it is the handler's to act
+//! on the one that was authorized.
 //!
 //! An [`Authorization`] lives for one command. It is read from the command's authorization
 //! area against the session table, then walks the reference's order: each handle's session is

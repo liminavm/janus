@@ -841,7 +841,6 @@ impl Entity for Loaded {}
 impl Entity for SequenceSlot {}
 impl Entity for NvRef {}
 
-/// A handle's name for the cpHash: an object's is its name, everything else's is its handle.
 /// `TPMI_RH_PROVISION`: the owner or the platform, else `TPM_RC_VALUE` on the first handle.
 fn provision_handle(h: u32) -> Result<HierarchyAuth, Rc> {
     match h {
@@ -860,6 +859,8 @@ fn nv_index_handle(h: u32, n: u8) -> Result<u32, Rc> {
     }
 }
 
+/// The name, for the cpHash, of an entity that has none of its own: its handle. An object's and
+/// an NV index's are computed from their public areas.
 fn handle_name(h: u32) -> Name2b {
     Buf::from_array(h.to_be_bytes())
 }
@@ -1623,7 +1624,7 @@ impl Tpm<Running> {
 
     /// A `TPMI_DH_OBJECT` handle that must name a loaded object: `TPM_RC_VALUE` at the handle
     /// for another type, `TPM_RC_REFERENCE_Hn` for an empty slot, `TPM_RC_HANDLE` for a
-    /// persistent handle (none can exist yet).
+    /// persistent handle that names nothing.
     fn object_handle(&self, h: u32, allow_null: bool, n: u8) -> Result<Option<Loaded>, Rc> {
         let o = ObjectHandle::from_handle(h, allow_null).ok_or(Fmt1::Value).at(At::handle(n))?;
         self.resolve_object(o, n)
@@ -2458,12 +2459,12 @@ impl Tpm<Running> {
     }
 
     fn context_save(&mut self, target: ContextHandle, h: u32) -> Result<Writer, Rc> {
-        let (context, clear_orderly) = match target {
+        let context = match target {
             ContextHandle::Transient(_) => {
                 let sequence =
                     self.stage.reset.object_sequence.checked_add(1).ok_or(Fmt0::TooManyContexts)?;
                 self.stage.reset.object_sequence = sequence;
-                let context = if let Some(l) = self.stage.objects.find(h) {
+                if let Some(l) = self.stage.objects.find(h) {
                     let o = self.object(l);
                     let saved_handle = if o.public.attributes.st_clear() {
                         SavedHandle::StClear
@@ -2495,8 +2496,7 @@ impl Tpm<Running> {
                         hierarchy: Hierarchy::Null,
                         blob,
                     }
-                };
-                (context, true)
+                }
             }
             ContextHandle::Session(h) => {
                 let (sequence, session) = self.stage.reset.sessions.save(h)?;
@@ -2508,12 +2508,11 @@ impl Tpm<Running> {
                     saved_handle,
                     &*session,
                 );
-                (Context { sequence, saved_handle, hierarchy: Hierarchy::Null, blob }, true)
+                Context { sequence, saved_handle, hierarchy: Hierarchy::Null, blob }
             }
         };
-        if clear_orderly {
-            self.persistent.orderly = None;
-        }
+        // The sequences are reset state: a Shutdown(STATE) before this no longer has them right.
+        self.persistent.orderly = None;
         let mut out = Writer::new();
         context.write(&mut out);
         Ok(out)

@@ -171,8 +171,8 @@ SABOTAGES = [
     (
         'a ContextSave after Shutdown(STATE) leaves the save to resume',
         'src/tpm.rs',
-        '        if clear_orderly {',
-        '        if false {',
+        'has them right.\n        self.persistent.orderly = None;\n',
+        'has them right.\n',
         'saving_a_context_after_shutdown_state_makes_the_resume_a_reset',
     ),
     (

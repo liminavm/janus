@@ -455,13 +455,13 @@ impl EccPublicKey {
     }
 }
 
+/// `TPM_ALG_KDF1_SP800_56A`.
+const KDF1_SP800_56A: u16 = 0x0020;
+
 /// `TPMS_ALGORITHM_DETAIL_ECC` for a curve (`CryptEccGetParameters`): the field and curve
 /// constants as the reference writes them, `p`, `gX` and `gY` padded to the key size and the
 /// rest in their shortest form. NIST P-256's KDF is KDF1 (SP 800-56A) over SHA-256, and it names
 /// no signing scheme.
-/// `TPM_ALG_KDF1_SP800_56A`.
-const KDF1_SP800_56A: u16 = 0x0020;
-
 pub fn ecc_parameters(curve: crate::types::EccCurve, out: &mut crate::wire::Writer) {
     const P: &str = "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff";
     const A: &str = "ffffffff00000001000000000000000000000000fffffffffffffffffffffffc";

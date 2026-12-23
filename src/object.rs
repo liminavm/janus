@@ -132,8 +132,7 @@ impl Object {
 /// code the caller positions on the parameter that carried the area.
 pub type Invalid = Fmt1;
 
-/// The checks `TPM2_CreatePrimary` (and later `TPM2_Create`) make on a template before using
-/// it: the reference's `CreateChecks`, `PublicAttributesValidation` and `SchemeChecks`, in
+/// The checks `TPM2_CreatePrimary` and `TPM2_Create` make on a template before using it: the reference's `CreateChecks`, `PublicAttributesValidation` and `SchemeChecks`, in
 /// their order, for a primary object (whose parent counts as fixedTPM) or a child of `parent`.
 pub fn validate_template(
     public: &Public,

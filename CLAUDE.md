@@ -21,7 +21,8 @@ raw pointer. A change that wants one has the wrong types.
 **Make bad state unrepresentable.** The TPM wire is bare `u32` handles, `u16` algorithm ids and
 `u32` response codes, all interchangeable and none checked. Each gets its own type, built only by
 the parser that validated it: a `PcrIndex` is a PCR that exists, an `Authorized<E>` is an entity
-whose authorization was checked (its only constructor is the session check), an `Rc` cannot be
+whose authorization was checked (its only constructor is the session check, and a key's private
+part, an NV index's data or the lockout's settings cannot be reached without one), an `Rc` cannot be
 a format-1 code with session index 9. Where something is valid in one state only, that state is
 a type: a TPM before `TPM2_Startup` is `Tpm<Initialized>` and has no PCRs to extend.
 
@@ -57,7 +58,9 @@ Each property is held by the cheapest checker that can hold it, and every checke
   or policy session protects); `tests/sessions.rs` (a client written from the specification
   that takes over from there: salted, bound and encrypting sessions, every response HMAC
   checked); `tests/every_sequence.rs` (exhaustive walks of the lifecycle against a model, which
-  also assert they reached every case they exist for).
+  also assert they reached every case they exist for); `tests/formats.rs` (files that earlier
+  builds saved, in every version of the state file's and the snapshot's formats, which must load
+  and answer as they did; a change to what is saved needs a new version and new files).
 - `cargo kani` — proofs in `#[cfg(kani)] mod proofs` beside the code they prove, for properties
   over every input of a bounded size: the wire reader, framing, handle classification, response
   code assembly. The lockfile holds `zeroize` at 1.9.1 (`cargo update -p zeroize --precise

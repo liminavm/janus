@@ -7,25 +7,25 @@ Process: limina's `docs/reviews/README.md`. The reviewers and verifiers read cod
 | | Finding | Kind | Severity | Verdict | Outcome |
 |---|---|---|---|---|---|
 | O1 | TPM2_NV_ReadPublic leaves the index's name out of the cpHash, so any keyed session on it fails | bug | medium | confirmed | fixed in c63012a |
-| O2 | The authorization token is optional: a new command can act on an entity without one, and the handle table is not tied to the handler | design-change | medium | confirmed | for the owner to decide |
-| O3 | A child of an stClear parent is not treated as stClear, so it can be made persistent and its context survives a Restart | mismatch | low | confirmed | for the owner to decide, with A1: only the snapshot format changes |
+| O2 | The authorization token is optional: a new command can act on an entity without one, and the handle table is not tied to the handler | design-change | medium | confirmed | done in 9bd2e7b: what needs an authorization takes its token, and the command table is held to the specification. Each arm still names its handles by hand; `read_auth` checks their number |
+| O3 | A child of an stClear parent is not treated as stClear, so it can be made persistent and its context survives a Restart | mismatch | low | confirmed | fixed in 84cc4a1 |
 | O4 | The state and snapshot decoders accept values that later engine invariants assert on | bug | low | confirmed | fixed in 5c2504e, 61e0fa9 and a3c215e |
 | O5 | vtpm.md and the README describe types and a status the code does not have | mismatch | low | confirmed | fixed in e0bc3c2; `vtpm.md` in limina |
 | O6 | Known departures from the reference are not in REVIEW.md's exceptions list | mismatch | low | partly | fixed in e21e011 |
 | O7 | `Platform::self_tests` is a public hook that production never varies | cleanup | low | confirmed | fixed in 2a0cee7 |
-| A1 | State, snapshot and saved-context formats have versions but no way to read an older one | design-change | medium | partly | for the owner to decide |
-| A2 | Every TPM command runs on the vCPU under the device lock, and the recorded reason for not moving it does not hold | design-change | low | confirmed | for the owner to decide; limina's backlog entry is corrected |
+| A1 | State, snapshot and saved-context formats have versions but no way to read an older one | design-change | medium | partly | done in 87ba116 and 84cc4a1. A saved context has no version: its bytes are pinned, and a change to them is to be tried as a second layout |
+| A2 | Every TPM command runs on the vCPU under the device lock, and the recorded reason for not moving it does not hold | design-change | low | confirmed | measured (limina's `spikes/janus-timing`): 70 ms at the median for an RSA-2048 key, 10 ms for a state write, 150 ms at most on a busy disk. The owner's decision: move it with RSA-3072 |
 | A3 | A command whose NV write failed is still answered as success | mismatch | medium | confirmed | fixed in libkrun's `janus_backend.rs`, with `advance_clocks` from the commit that adds this file |
-| A4 | "Implemented hash" and "allocated PCR bank" are one list, so adding SHA-384 would quietly create a false bank | design-change | low | partly | for the owner to decide |
-| A5 | What authorizes an entity is worked out separately in each handler, which the next policy commands would have to repeat | design-change | low | partly | for the owner to decide |
-| A6 | The device rebuilds, hashes and compares the whole NV image after every command | design-change | low | confirmed | for the owner to decide |
+| A4 | "Implemented hash" and "allocated PCR bank" are one list, so adding SHA-384 would quietly create a false bank | design-change | low | partly | the owner's decision: the first step of adding SHA-384 |
+| A5 | What authorizes an entity is worked out separately in each handler, which the next policy commands would have to repeat | design-change | low | partly | the owner's decision: with the next policy command |
+| A6 | The device rebuilds, hashes and compares the whole NV image after every command | design-change | low | confirmed | done: `fingerprint`, and libkrun's backend keeps that in place of the last state |
 | A7 | `Platform::self_tests` lets a production platform skip or fail the self-tests, and only tests use it | cleanup | low | confirmed | fixed in 2a0cee7 |
 | A8 | The README, vtpm.md and several comments describe an earlier state of the engine | cleanup | low | confirmed | fixed in e0bc3c2; `vtpm.md` in limina |
 | T1 | A state file or snapshot that passes the decoder can still panic the engine on a later guest command | bug | medium | confirmed | fixed in 5c2504e, 61e0fa9, a3c215e and 2d637c2 |
 | T2 | The guards that make a policy mean something have no test and no sabotage entry: trial sessions, PolicyCommandCode, PolicyPassword, userWithAuth | mismatch | medium | confirmed | fixed in 37560b4 |
 | T3 | Secrets are copied through plain Vecs that are never wiped | mismatch | low | confirmed | fixed in 83dcd30 and e380955 |
 | T4 | The clock's save interval has two owners that disagree: janus advertises 2^12 ms and saves every 2^22 ms | mismatch | low | confirmed | fixed in d08d602 |
-| T5 | The Authorized token is documented as the only way to reach an entity, but most handlers discard it or act on the bare handle | design-change | medium | confirmed | for the owner to decide, with O2 |
+| T5 | The Authorized token is documented as the only way to reach an entity, but most handlers discard it or act on the bare handle | design-change | medium | confirmed | done in 9bd2e7b, with O2. A trial session is still a flag, which its own test guards |
 | T6 | Deliberate differences admitted in code comments are missing from the exceptions list | mismatch | low | confirmed | fixed in e21e011 |
 | T7 | The public Platform trait carries a self-test override that production never varies | design-change | low | confirmed | fixed in 2a0cee7 |
 | T8 | Documents and comments describe earlier states of the engine | cleanup | low | confirmed | fixed in e0bc3c2 |

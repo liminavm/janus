@@ -36,7 +36,7 @@ mod types;
 mod wire;
 
 pub use ek::{EkProfile, ProvisionError};
-pub use state::StateError;
+pub use state::{StateError, fingerprint};
 pub use tpm::Janus;
 
 /// The locality a command arrived at, 0 to 4. Extended localities are not supported.

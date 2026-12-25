@@ -55,6 +55,15 @@ impl core::fmt::Display for StateError {
 
 impl std::error::Error for StateError {}
 
+/// What tells one saved state from another without keeping either: the digest `state` ends with.
+/// A device that stores the state when it changes keeps this of what it last stored, rather than a
+/// second copy of every secret in it.
+///
+/// `state` is what [`crate::Janus::state`] gave, or what [`crate::Janus::restore`] accepted.
+pub fn fingerprint(state: &[u8]) -> [u8; DIGEST] {
+    *state.last_chunk().expect("a saved state ends with its digest")
+}
+
 /// `body` in a frame.
 pub fn frame(body: &[u8]) -> Zeroizing<Vec<u8>> {
     frame_as(MAGIC, *VERSIONS.end(), body)
@@ -150,6 +159,16 @@ mod tests {
             let framed = frame_as(SNAPSHOT_MAGIC, v, b"body");
             assert_eq!(unframe_snapshot(&framed), Err(StateError::Version(v)));
         }
+    }
+
+    /// Two states have one fingerprint only when they are the same bytes, their version included.
+    #[test]
+    fn a_fingerprint_is_the_digest_of_the_whole_state() {
+        let good = frame(b"some state");
+        let expected = sha2::Sha256::digest(&good[..good.len() - DIGEST]);
+        assert_eq!(fingerprint(&good)[..], expected[..]);
+        assert_ne!(fingerprint(&good), fingerprint(&frame(b"some stats")));
+        assert_ne!(fingerprint(&good), fingerprint(&frame_as(MAGIC, 0, b"some state")));
     }
 
     struct Zero;

@@ -3,10 +3,12 @@
 //! Sessions, and the authorization of a command.
 //!
 //! Only [`Authorization::authorize`] makes an [`Authorized`], after the session for that handle
-//! has been checked, and [`Authorization::finish`], which every handler calls for its
-//! parameters, panics if a handle that needs authorization was never checked. The types do not
-//! go further: a handler can still name the entity by its handle, so it is the handler's to act
-//! on the one that was authorized.
+//! has been checked, and what needs an authorization takes one: an object's private part
+//! ([`crate::object::unlock`]), an NV index's data, a running sequence, the definition of an
+//! index, the lockout's settings. A handler that forgot the check, or checked another entity than
+//! it acts on, does not compile. [`Authorization::finish`], which every handler calls for its
+//! parameters, also panics if a handle the command table says needs authorization was never
+//! checked.
 //!
 //! An [`Authorization`] lives for one command. It is read from the command's authorization
 //! area against the session table, then walks the reference's order: each handle's session is
@@ -21,7 +23,7 @@ use crate::Platform;
 use crate::alg::{Hash, MAX_DIGEST};
 use crate::cc::Attributes;
 use crate::crypto;
-use crate::handle::{AuthSessionHandle, handle_type, ht};
+use crate::handle::{AuthSessionHandle, LockoutHierarchy, handle_type, ht};
 use crate::marshal::{Marshal, Unmarshal};
 use crate::rc::{At, Fmt0, Fmt1, Index, Rc, Slot, Warn};
 use crate::types::{AesDef, Name2b, Secret, SymDef};
@@ -510,12 +512,18 @@ impl Lockout {
     }
 
     /// `TPM2_DictionaryAttackLockReset`.
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self, _: &Authorized<LockoutHierarchy>) {
         self.failed_tries = 0;
     }
 
     /// `TPM2_DictionaryAttackParameters`.
-    pub fn set_parameters(&mut self, max_tries: u32, recovery_time: u32, lockout_recovery: u32) {
+    pub fn set_parameters(
+        &mut self,
+        _: &Authorized<LockoutHierarchy>,
+        max_tries: u32,
+        recovery_time: u32,
+        lockout_recovery: u32,
+    ) {
         self.max_tries = max_tries;
         self.recovery_time = recovery_time;
         self.lockout_recovery = lockout_recovery;

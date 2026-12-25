@@ -1510,6 +1510,39 @@ fn an_ordinary_index_holds_what_was_written_under_its_own_password() {
     assert_eq!(nv_read_public(&mut tpm, index).0, 0x18B);
 }
 
+/// What authorizes an NV access is good for that index and that use only. An index's password
+/// reads it where AUTHREAD is set and does not write it without AUTHWRITE, and another index's
+/// right password is checked and then refused, for a read, a write and an extend alike.
+#[test]
+fn an_nv_access_is_authorized_for_its_own_index_and_use() {
+    let (mut tpm, _) = started();
+    let tpm = &mut tpm;
+    const NO_DA: u32 = 1 << 25;
+    const EXTEND: u32 = 4 << 4;
+    // AUTHREAD | OWNERWRITE; AUTHREAD | AUTHWRITE, ordinary and extend.
+    let (readable, open, extended) = (0x0100_0020, 0x0100_0021, 0x0100_0022);
+    for (index, attributes, size) in [
+        (readable, NO_DA | 0x0004_0002, 8),
+        (open, NO_DA | 0x0004_0004, 8),
+        (extended, NO_DA | 0x0004_0004 | EXTEND, 32),
+    ] {
+        let public = nv_public(index, attributes, &[], size);
+        assert_eq!(nv_define(tpm, RH_OWNER, b"pin", &public), 0, "{index:#x}");
+    }
+    assert_eq!(nv_write(tpm, RH_OWNER, readable, b"", b"12345678", 0), 0);
+    assert_eq!(nv_read(tpm, readable, readable, b"pin", 8, 0), (0, b"12345678".to_vec()));
+    // TPM_RC_AUTH_UNAVAILABLE: the password is right, and not for writing.
+    assert_eq!(nv_write(tpm, readable, readable, b"pin", b"x", 0), 0x12F);
+    assert_eq!(nv_write(tpm, open, open, b"pin", b"12345678", 0), 0);
+    // TPM_RC_NV_AUTHORIZATION, and TPM_RC_BAD_AUTH on the first session for a wrong password.
+    assert_eq!(nv_write(tpm, open, readable, b"pin", b"x", 0), 0x149);
+    assert_eq!(nv_write(tpm, open, readable, b"no", b"x", 0), 0x9A2);
+    assert_eq!(nv_read(tpm, open, readable, b"pin", 8, 0).0, 0x149);
+    assert_eq!(nv_extend(tpm, open, extended, b"pin", b"x"), 0x149);
+    assert_eq!(nv_extend(tpm, extended, extended, b"pin", b"x"), 0);
+    assert_eq!(nv_read(tpm, readable, readable, b"pin", 8, 0), (0, b"12345678".to_vec()));
+}
+
 #[test]
 fn nv_define_space_refuses_in_the_reference_order() {
     let (mut tpm, _) = started();

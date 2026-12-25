@@ -10,10 +10,10 @@
 //! are refused at definition, as the reference refuses a type whose commands it lacks.
 
 use crate::alg::{Hash, MAX_DIGEST};
-use crate::handle::{handle_type, ht};
+use crate::handle::{Provision, handle_type, ht};
 use crate::marshal::{Marshal, Unmarshal};
 use crate::rc::{At, Fmt0, Fmt1, Rc};
-use crate::session::AuthValue;
+use crate::session::{AuthValue, Authorized, Entity};
 use crate::types::{Digest2b, Name2b};
 use crate::wire::{Blame as _, Reader, Writer};
 use std::collections::BTreeMap;
@@ -151,12 +151,6 @@ pub struct NvIndex {
     data: Zeroizing<Vec<u8>>,
 }
 
-impl NvIndex {
-    pub fn data(&self) -> &[u8] {
-        &self.data
-    }
-}
-
 /// A handle of a defined index. Only [`NvStore::find`] makes one, so a handler holding one
 /// knows the index was defined when the command started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,15 +170,23 @@ fn within(data_size: usize, offset: u16, len: usize) -> Result<core::ops::Range<
     Ok(offset..offset + len)
 }
 
-/// Who authorized an NV read or write (`TPMI_RH_NV_AUTH`): the owner, the platform, the index
-/// itself, or another index, which is accepted on the wire and authorized, then refused.
+/// Who authorizes an NV read or write (`TPMI_RH_NV_AUTH`): the owner, the platform or an index. An
+/// index other than the one accessed is accepted on the wire and authorized, then refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NvAuth {
-    Owner,
-    Platform,
-    Index,
-    OtherIndex,
+    Provision(Provision),
+    Index(NvRef),
 }
+
+/// Reading an index (`WRITE` false), or writing or extending it, on `by`'s authority. Authorizing
+/// one checks `by`, for that use, so what is authorized is the access and not only who asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NvAccess<const WRITE: bool> {
+    pub by: NvAuth,
+    pub index: NvRef,
+}
+
+impl<const WRITE: bool> Entity for NvAccess<WRITE> {}
 
 /// The defined indexes, by handle. They survive every reset; `TPM2_Startup` adjusts their
 /// attributes ([`NvStore::startup`]).
@@ -213,9 +215,29 @@ impl NvStore {
         self.indexes.range(from..).map(|(h, _)| *h).collect()
     }
 
-    /// `TPM2_NV_DefineSpace`, with `NvDefineSpace`'s checks in its order. `platform` says the
-    /// platform authorized it rather than the owner.
-    pub fn define(&mut self, platform: bool, auth: &[u8], public: NvPublic) -> Result<(), Rc> {
+    /// `TPM2_NV_DefineSpace`.
+    pub fn define(
+        &mut self,
+        by: &Authorized<Provision>,
+        auth: &[u8],
+        public: NvPublic,
+    ) -> Result<(), Rc> {
+        self.define_by(by.entity(), auth, public)
+    }
+
+    /// An index the manufacturer leaves in the TPM: defined by the platform, written with `data`
+    /// and locked. It is not a command's, so nothing authorizes it.
+    pub fn provision(&mut self, public: NvPublic, data: &[u8]) -> Result<(), Rc> {
+        let index = NvRef(public.index);
+        self.define_by(Provision::Platform, &[], public)?;
+        self.write_by(NvAuth::Provision(Provision::Platform), index, data, 0)
+            .expect("the platform writes an index it just defined, within its size");
+        self.lock_written(index);
+        Ok(())
+    }
+
+    /// `NvDefineSpace`'s checks, in its order.
+    fn define_by(&mut self, by: Provision, auth: &[u8], public: NvPublic) -> Result<(), Rc> {
         let attrs = public.attributes;
         let refuse = |code, at| Err(Rc::Fmt1(code, Some(at)));
         // No TPM2_NV_UndefineSpaceSpecial, so no index it alone could delete.
@@ -245,7 +267,7 @@ impl NvStore {
         if attrs.clear_stclear() && attrs.write_define() {
             return refuse(Fmt1::Attributes, BLAME_PUBLIC);
         }
-        if attrs.platform_create() != platform {
+        if attrs.platform_create() != (by == Provision::Platform) {
             return refuse(Fmt1::Attributes, BLAME_HANDLE);
         }
         if usize::from(public.data_size) > MAX_NV_BUFFER_SIZE && attrs.write_all() {
@@ -263,12 +285,12 @@ impl NvStore {
     }
 
     /// `TPM2_NV_UndefineSpace`: an index the platform made needs the platform.
-    pub fn undefine(&mut self, platform: bool, n: NvRef) -> Result<(), Rc> {
+    pub fn undefine(&mut self, by: &Authorized<Provision>, n: NvRef) -> Result<(), Rc> {
         let attrs = self.get(n).public.attributes;
         if attrs.policy_delete() {
             return Err(Rc::Fmt1(Fmt1::Attributes, Some(At::handle(2))));
         }
-        if !platform && attrs.platform_create() {
+        if by.entity() != Provision::Platform && attrs.platform_create() {
             return Err(Fmt0::NvAuthorization.into());
         }
         self.indexes.remove(&n.0);
@@ -283,10 +305,9 @@ impl NvStore {
             return Err(Fmt0::NvLocked.into());
         }
         let allowed = match by {
-            NvAuth::Owner => a.owner_write(),
-            NvAuth::Platform => a.pp_write(),
-            NvAuth::Index => true,
-            NvAuth::OtherIndex => false,
+            NvAuth::Provision(Provision::Owner) => a.owner_write(),
+            NvAuth::Provision(Provision::Platform) => a.pp_write(),
+            NvAuth::Index(by) => by == n,
         };
         if !allowed {
             return Err(Fmt0::NvAuthorization.into());
@@ -296,7 +317,17 @@ impl NvStore {
 
     /// `TPM2_NV_Write`: `data` at `offset` of an ordinary index. Returns whether the index was
     /// `TPMA_NV_ORDERLY`, which makes the last orderly shutdown stale.
-    pub fn write(&mut self, by: NvAuth, n: NvRef, data: &[u8], offset: u16) -> Result<bool, Rc> {
+    pub fn write(
+        &mut self,
+        access: &Authorized<NvAccess<true>>,
+        data: &[u8],
+        offset: u16,
+    ) -> Result<bool, Rc> {
+        let NvAccess { by, index } = access.entity();
+        self.write_by(by, index, data, offset)
+    }
+
+    fn write_by(&mut self, by: NvAuth, n: NvRef, data: &[u8], offset: u16) -> Result<bool, Rc> {
         let index = self.writable(by, n)?;
         let a = index.public.attributes;
         if a.kind() != Some(NvType::Ordinary) {
@@ -319,21 +350,22 @@ impl NvStore {
 
     /// Locks a written index against writes, as `TPM2_NV_WriteLock` does; with
     /// `TPMA_NV_WRITEDEFINE` the lock outlasts every Startup ([`NvStore::startup`]).
-    pub fn lock_written(&mut self, n: NvRef) {
+    fn lock_written(&mut self, n: NvRef) {
         let index = self.indexes.get_mut(&n.0).expect("an NvRef names a defined index");
         index.public.attributes = index.public.attributes.with(WRITE_LOCKED, true);
     }
 
     /// `TPM2_NV_Extend`: the index becomes `H(old || data)`, `old` being zeros before the first
     /// extend. Returns whether the index was `TPMA_NV_ORDERLY`.
-    pub fn extend(&mut self, by: NvAuth, n: NvRef, data: &[u8]) -> Result<bool, Rc> {
+    pub fn extend(&mut self, access: &Authorized<NvAccess<true>>, data: &[u8]) -> Result<bool, Rc> {
+        let NvAccess { by, index: n } = access.entity();
         let index = self.writable(by, n)?;
         let a = index.public.attributes;
         if a.kind() != Some(NvType::Extend) {
             return Err(Rc::Fmt1(Fmt1::Attributes, Some(At::handle(2))));
         }
         let zeros = [0u8; MAX_DIGEST];
-        let old = if a.written() { index.data() } else { &zeros[..index.data.len()] };
+        let old = if a.written() { &index.data[..] } else { &zeros[..index.data.len()] };
         let new = index.public.name_alg.digest(&[old, data]);
         let index = self.indexes.get_mut(&n.0).expect("an NvRef names a defined index");
         index.data.copy_from_slice(new.as_slice());
@@ -342,17 +374,22 @@ impl NvStore {
     }
 
     /// `TPM2_NV_Read`, with `NvReadAccessChecks` first.
-    pub fn read(&self, by: NvAuth, n: NvRef, size: u16, offset: u16) -> Result<&[u8], Rc> {
+    pub fn read(
+        &self,
+        access: &Authorized<NvAccess<false>>,
+        size: u16,
+        offset: u16,
+    ) -> Result<&[u8], Rc> {
+        let NvAccess { by, index: n } = access.entity();
         let index = self.get(n);
         let a = index.public.attributes;
         if a.read_locked() {
             return Err(Fmt0::NvLocked.into());
         }
         let allowed = match by {
-            NvAuth::Owner => a.owner_read(),
-            NvAuth::Platform => a.pp_read(),
-            NvAuth::Index => true,
-            NvAuth::OtherIndex => false,
+            NvAuth::Provision(Provision::Owner) => a.owner_read(),
+            NvAuth::Provision(Provision::Platform) => a.pp_read(),
+            NvAuth::Index(by) => by == n,
         };
         if !allowed {
             return Err(Fmt0::NvAuthorization.into());

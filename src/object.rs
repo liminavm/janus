@@ -3,13 +3,15 @@
 //! Objects: keys and sealed data, their sensitive areas, how a primary one is made, and the
 //! slots loaded ones live in.
 
+use crate::Platform;
 use crate::alg::{Hash, MAX_DIGEST};
-use crate::crypto::{self, Drbg, EccPrivate, RsaPrivate};
+use crate::crypto::{self, Drbg, EccPrivate, EccPublicKey, RsaPrivate};
 use crate::handle::{handle_type, ht};
 use crate::hierarchy::Hierarchy;
 use crate::marshal::{Marshal, Tpm2b, Unmarshal};
 use crate::rc::{At, Fmt0, Fmt1, Rc};
 use crate::sequence::HashSequence;
+use crate::session::{AuthValue, Authorized};
 use crate::types::{
     EccPoint, EccScheme, KeyedHashScheme, MAX_ECC_KEY_BYTES, MAX_SYM_DATA, Name2b, Public,
     PublicKind, RsaPublic, RsaScheme, Secret, SensitiveCreate, SymDefObject, SymObject,
@@ -67,7 +69,8 @@ impl Unmarshal for Sensitive {
 /// carry, but for `dies_at_clear`, which each of them says, or implies, in its own way.
 pub struct Object {
     pub public: Public,
-    pub sensitive: Sensitive,
+    /// Its private part. Outside this module only [`unlock`] gives it out.
+    sensitive: Sensitive,
     /// The hierarchy it belongs to: whose proof protects its saved contexts, and whose reset
     /// makes it unloadable (the null hierarchy's, at every TPM Reset).
     pub hierarchy: Hierarchy,
@@ -118,6 +121,55 @@ impl Unmarshal for Object {
 impl Object {
     pub fn name(&self) -> Name2b {
         self.public.name()
+    }
+
+    /// Its authorization value, which the check of an authorization starts from.
+    pub fn auth_value(&self) -> AuthValue {
+        AuthValue::from_slice(self.sensitive.auth.as_slice())
+    }
+
+    /// The salt of a session salted to this key (`CryptSecretDecrypt`), or `None` for a secret
+    /// that does not decrypt to one. This is the one use of a private key without an
+    /// authorization: `TPM2_StartAuthSession` asks none for its `tpmKey`.
+    pub fn decrypt_salt(
+        &self,
+        platform: &mut impl Platform,
+        secret: &[u8],
+    ) -> Option<Zeroizing<Vec<u8>>> {
+        let name_alg = self.public.name_alg;
+        match &self.public.kind {
+            PublicKind::Ecc(ecc) => ecc_salt(name_alg, &self.ecc()?, &ecc.unique, secret),
+            PublicKind::Rsa(r) => match r.parms.scheme {
+                // The key's own scheme, OAEP over its nameAlg if it has none.
+                RsaScheme::Null(()) | RsaScheme::Oaep(_) => {
+                    let mut rng = crypto::PlatformRng::seeded(platform);
+                    self.rsa()?
+                        .decrypt(&mut rng, crypto::RsaDecrypt::Oaep(SECRET_LABEL), secret)
+                        .ok()
+                        .filter(|s| s.len() <= name_alg.size())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// An RSA object's key. Its parts were checked to belong together when it was created,
+    /// loaded or read back, so this is `None` only for an object that is not RSA.
+    fn rsa(&self) -> Option<RsaPrivate> {
+        let (PublicKind::Rsa(r), SensitiveKind::Rsa(p)) = (&self.public.kind, &self.sensitive.kind)
+        else {
+            return None;
+        };
+        Some(rsa_private(r, p).expect("an RSA object's prime divides its modulus"))
+    }
+
+    /// An ECC object's private key, likewise.
+    fn ecc(&self) -> Option<EccPrivate> {
+        let SensitiveKind::Ecc(d) = &self.sensitive.kind else {
+            return None;
+        };
+        Some(EccPrivate::from_bytes(d.as_slice()).expect("an ECC object's scalar is valid"))
     }
 
     /// A second copy, for `TPM2_EvictControl`, which leaves the transient object loaded. Made
@@ -443,9 +495,9 @@ pub type Private = Buf<MAX_PRIVATE>;
 /// The keys a parent protects a child's private area with (Part 1 §23.3):
 /// `KDFa(parent nameAlg, seedValue, "STORAGE", name, empty, 128)` for AES-128-CFB, and
 /// `KDFa(parent nameAlg, seedValue, "INTEGRITY", empty, empty, digest bits)` for the HMAC.
-fn protection(parent: &Object, name: &[u8]) -> (Zeroizing<[u8; 16]>, Zeroizing<Vec<u8>>) {
+fn protection(parent: &Unlocked<'_>, name: &[u8]) -> (Zeroizing<[u8; 16]>, Zeroizing<Vec<u8>>) {
     let h = parent.public.name_alg;
-    let seed = parent.sensitive.seed.as_slice();
+    let seed = parent.0.sensitive.seed.as_slice();
     let bits = crypto::kdfa(h, seed, b"STORAGE", name, &[], 128);
     let mut key = Zeroizing::new([0u8; 16]);
     key.copy_from_slice(&bits);
@@ -456,7 +508,7 @@ fn protection(parent: &Object, name: &[u8]) -> (Zeroizing<[u8; 16]>, Zeroizing<V
 /// Wraps `child`'s sensitive area for storage outside the TPM (`SensitiveToPrivate`):
 /// `TPM2B integrity || TPM2B iv || AES-CFB(TPM2B_SENSITIVE)`, the integrity being
 /// `HMAC(integrityKey, iv || encrypted || name)`.
-pub fn wrap(parent: &Object, child: &Object, iv: [u8; 16]) -> Private {
+pub fn wrap(parent: &Unlocked<'_>, child: &Object, iv: [u8; 16]) -> Private {
     let name = child.name();
     let mut inner = Writer::new();
     Tpm2b(&child.sensitive).write(&mut inner);
@@ -478,7 +530,12 @@ pub fn wrap(parent: &Object, child: &Object, iv: [u8; 16]) -> Private {
 /// (`PrivateToSensitive`). A malformed or forged outer layer is a format-1 error at `at`, the
 /// private area's parameter; a sensitive area that verified but does not decode is
 /// `TPM_RC_SENSITIVE`.
-pub fn unwrap(parent: &Object, name: &Name2b, private: &[u8], at: At) -> Result<Sensitive, Rc> {
+pub fn unwrap(
+    parent: &Unlocked<'_>,
+    name: &Name2b,
+    private: &[u8],
+    at: At,
+) -> Result<Sensitive, Rc> {
     let mut r = Reader::new(private);
     let tag = r.tpm2b::<MAX_DIGEST>().at(at)?;
     let rest = r.bytes(r.remaining()).expect("remaining bytes are there");
@@ -588,26 +645,6 @@ fn rsa_private(public: &RsaPublic, prime: &Secret<MAX_RSA_PRIME_BYTES>) -> Optio
     RsaPrivate::from_prime(public.unique.as_slice(), e, prime.as_slice())
 }
 
-impl Object {
-    /// An RSA object's key. Its parts were checked to belong together when it was created,
-    /// loaded or read back, so this is `None` only for an object that is not RSA.
-    pub fn rsa(&self) -> Option<RsaPrivate> {
-        let (PublicKind::Rsa(r), SensitiveKind::Rsa(p)) = (&self.public.kind, &self.sensitive.kind)
-        else {
-            return None;
-        };
-        Some(rsa_private(r, p).expect("an RSA object's prime divides its modulus"))
-    }
-
-    /// An ECC object's private key, likewise.
-    pub fn ecc(&self) -> Option<EccPrivate> {
-        let SensitiveKind::Ecc(d) = &self.sensitive.kind else {
-            return None;
-        };
-        Some(EccPrivate::from_bytes(d.as_slice()).expect("an ECC object's scalar is valid"))
-    }
-}
-
 /// `nameAlg || H(parent's qualified name || name)`. A primary object's parent is its hierarchy,
 /// whose qualified name is its handle.
 pub fn qualified_name(h: Hash, parent_qn: &[u8], name: &Name2b) -> Name2b {
@@ -616,6 +653,33 @@ pub fn qualified_name(h: Hash, parent_qn: &[u8], name: &Name2b) -> Name2b {
     h.write(&mut w);
     w.bytes(d.as_slice());
     Name2b::from_slice(&w.into_vec()).expect("a qualified name is a TPMT_HA")
+}
+
+/// The OAEP label of a salt encrypted to an RSA key (`SECRET_KEY`), its NUL included.
+const SECRET_LABEL: &[u8] = b"SECRET\0";
+
+/// The salt of a session salted to an ECC key: the secret is a point `QeU`, and the salt is
+/// `KDFe(nameAlg, (d × QeU).x, "SECRET", QeU.x, key.x, digest bits)`. `None` for a secret that
+/// is not a well-formed point on the curve.
+fn ecc_salt(
+    name_alg: Hash,
+    key: &EccPrivate,
+    public: &EccPoint,
+    secret: &[u8],
+) -> Option<Zeroizing<Vec<u8>>> {
+    let mut r = Reader::new(secret);
+    let point = EccPoint::read(&mut r).ok()?;
+    r.finish().ok()?;
+    let peer = EccPublicKey::from_coordinates(point.x.as_slice(), point.y.as_slice())?;
+    let z = key.ecdh(&peer);
+    Some(crypto::kdfe(
+        name_alg,
+        &z[..],
+        b"SECRET",
+        point.x.as_slice(),
+        public.x.as_slice(),
+        (name_alg.size() * 8) as u32,
+    ))
 }
 
 /// Why [`create_primary`] or [`create`] makes nothing from a template that validated.
@@ -698,6 +762,45 @@ pub fn get<'a>(objects: &'a Objects, evicted: &'a Evicted, l: Loaded) -> &'a Obj
         },
         Place::Persistent(h) => {
             evicted.objects.get(&h).expect("a Loaded handle names a persistent object")
+        }
+    }
+}
+
+/// An object whose use was authorized: the object, and what its private part is for.
+pub struct Unlocked<'a>(&'a Object);
+
+impl core::ops::Deref for Unlocked<'_> {
+    type Target = Object;
+    fn deref(&self) -> &Object {
+        self.0
+    }
+}
+
+/// The authorized object, to use.
+pub fn unlock<'a>(
+    objects: &'a Objects,
+    evicted: &'a Evicted,
+    l: &Authorized<Loaded>,
+) -> Unlocked<'a> {
+    Unlocked(get(objects, evicted, l.entity()))
+}
+
+impl<'a> Unlocked<'a> {
+    /// The key, when it is an RSA one.
+    pub fn rsa(&self) -> Option<RsaPrivate> {
+        self.0.rsa()
+    }
+
+    /// The key, when it is an ECC one.
+    pub fn ecc(&self) -> Option<EccPrivate> {
+        self.0.ecc()
+    }
+
+    /// The HMAC key or sealed data of a keyed-hash object.
+    pub fn keyed_hash(&self) -> Option<&'a [u8]> {
+        match &self.0.sensitive.kind {
+            SensitiveKind::KeyedHash(k) => Some(k.as_slice()),
+            _ => None,
         }
     }
 }
@@ -789,8 +892,9 @@ impl Objects {
         }
     }
 
-    pub fn sequence_mut(&mut self, s: SequenceSlot) -> &mut HashSequence {
-        match &mut self.slots[s.0] {
+    /// The authorized sequence, to go on with.
+    pub fn sequence_mut(&mut self, s: &Authorized<SequenceSlot>) -> &mut HashSequence {
+        match &mut self.slots[s.entity().0] {
             Some(Occupant::Sequence(q)) => q,
             _ => unreachable!("a SequenceSlot names a slot holding a sequence"),
         }

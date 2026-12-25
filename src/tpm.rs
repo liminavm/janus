@@ -26,15 +26,16 @@ use crate::capability::{self, Variable};
 use crate::cc::Cc;
 use crate::command::{self, Command};
 use crate::context::{self, Context, Epoch, SavedHandle};
-use crate::crypto::{self, EccPrivate, EccPublicKey};
+use crate::crypto;
 use crate::ek::{EkProfile, ProvisionError};
 use crate::handle::{
-    ContextHandle, EntityHandle, HierarchyAuth, ObjectHandle, PcrOrNull, handle_type, ht,
+    ContextHandle, EntityHandle, HierarchyAuth, LockoutHierarchy, ObjectHandle, PcrOrNull,
+    Provision, handle_type, ht,
 };
 use crate::hierarchy::{Hierarchy, NullSecrets, PersistentSecrets, Secrets};
 use crate::marshal::{List, Marshal, Tpm2b, Unmarshal};
-use crate::nv::{self, NvAuth, NvPublic, NvRef, NvStore};
-use crate::object::{self, Evicted, Loaded, Object, Objects, SensitiveKind, SequenceSlot};
+use crate::nv::{self, NvAccess, NvAuth, NvPublic, NvRef, NvStore};
+use crate::object::{self, Evicted, Loaded, Object, Objects, SequenceSlot, Unlocked};
 use crate::pcr::{self, Pcrs, Selection};
 use crate::rc::{At, Fmt0, Fmt1, Rc, Slot, Warn};
 use crate::selftest::{self, Family, ToTest};
@@ -45,7 +46,7 @@ use crate::session::{
 };
 use crate::state::{self, StateError};
 use crate::types::{
-    CreationData, Data2b, Digest2b, EccPoint, EccScheme, HashCheckTicket, KeyedHashScheme, Name2b,
+    CreationData, Data2b, Digest2b, EccScheme, HashCheckTicket, KeyedHashScheme, Name2b,
     PublicKind, RsaDecryptScheme, RsaScheme, ST_HASHCHECK, Secret, SensitiveCreate, SigScheme,
     SymDef, TkCreation,
 };
@@ -607,18 +608,12 @@ impl<P: Platform> Janus<P> {
             .ok()
             .filter(|s| (1..=nv::MAX_NV_INDEX_SIZE).contains(s))
             .ok_or(ProvisionError::Size)?;
-        let store = &mut self.persistent_mut().nv;
-        store.define(true, &[], profile.certificate_public(size)).map_err(|rc| match rc {
+        let public = profile.certificate_public(size);
+        self.persistent_mut().nv.provision(public, certificate).map_err(|rc| match rc {
             Rc::Fmt0(Fmt0::NvDefined) => ProvisionError::Defined,
             Rc::Fmt0(Fmt0::NvSpace) => ProvisionError::NoSpace,
             rc => unreachable!("an EK certificate index is a valid definition: {rc:?}"),
-        })?;
-        let index = store.find(profile.certificate_index()).expect("the index was just defined");
-        store
-            .write(NvAuth::Platform, index, certificate, 0)
-            .expect("the platform writes an index it just defined, within its size");
-        store.lock_written(index);
-        Ok(())
+        })
     }
 
     fn persistent(&self) -> &Persistent {
@@ -846,19 +841,11 @@ impl Tpm<Initialized> {
 
 impl Entity for PcrOrNull {}
 impl Entity for HierarchyAuth {}
+impl Entity for Provision {}
+impl Entity for LockoutHierarchy {}
 impl Entity for Hierarchy {}
 impl Entity for Loaded {}
 impl Entity for SequenceSlot {}
-impl Entity for NvRef {}
-
-/// `TPMI_RH_PROVISION`: the owner or the platform, else `TPM_RC_VALUE` on the first handle.
-fn provision_handle(h: u32) -> Result<HierarchyAuth, Rc> {
-    match h {
-        crate::handle::rh::OWNER => Ok(HierarchyAuth::Owner),
-        crate::handle::rh::PLATFORM => Ok(HierarchyAuth::Platform),
-        _ => Err(Rc::Fmt1(Fmt1::Value, Some(At::handle(1)))),
-    }
-}
 
 /// `TPMI_RH_NV_INDEX` as handle `n`: `TPM_RC_VALUE` for any other handle type.
 fn nv_index_handle(h: u32, n: u8) -> Result<u32, Rc> {
@@ -887,14 +874,6 @@ fn hierarchy_value<'a>(
         HierarchyAuth::Endorsement => &p.endorsement_auth,
         HierarchyAuth::Lockout => &p.lockout_auth,
         HierarchyAuth::Platform => platform_auth,
-    }
-}
-
-/// `TPMI_RH_LOCKOUT`: `TPM_RH_LOCKOUT` and nothing else (VALUE on the first handle).
-fn lockout_handle(h: u32) -> Result<HierarchyAuth, Rc> {
-    match HierarchyAuth::from_handle(h) {
-        Some(HierarchyAuth::Lockout) => Ok(HierarchyAuth::Lockout),
-        _ => Err(Rc::Fmt1(Fmt1::Value, Some(At::handle(1)))),
     }
 }
 
@@ -929,9 +908,6 @@ const MAX_ENCRYPTED_SECRET: usize = 256;
 
 /// `TPM_ST_CREATION`.
 const ST_CREATION: u16 = 0x8021;
-/// The OAEP label of a salt encrypted to an RSA key (`SECRET_KEY`), its NUL included.
-const SECRET_LABEL: &[u8] = b"SECRET\0";
-
 /// `TPM_ALG_NULL`, a primary object's parent nameAlg.
 const NULL_ALG: u16 = crate::alg::id::NULL;
 /// `MAX_DIGEST_BUFFER`.
@@ -1108,7 +1084,7 @@ impl Tpm<Running> {
             }
             Cc::EvictControl => {
                 let [a, h] = cmd.handles()?;
-                let provision = provision_handle(a)?;
+                let provision = Provision::from_handle(a).ok_or(Fmt1::Value).at(At::handle(1))?;
                 let target = self.object_handle(h, false, 2)?.expect("not NULL");
                 let names = vec![handle_name(a), self.name_of_object(Some(target))];
                 let mut auth = self.read_auth(&mut cmd, names)?;
@@ -1122,106 +1098,73 @@ impl Tpm<Running> {
                     return Err(Rc::Fmt1(Fmt1::Value, Some(At::param(1))));
                 }
                 r.finish().map_err(Rc::bare)?;
-                self.evict_control(provision.entity(), target, persistent)?;
+                self.evict_control(provision, target, persistent)?;
                 (None, Writer::new(), auth)
             }
             Cc::NvDefineSpace => {
                 let [a] = cmd.handles()?;
-                let provision = provision_handle(a)?;
+                let provision = Provision::from_handle(a).ok_or(Fmt1::Value).at(At::handle(1))?;
                 let mut auth = self.read_auth(&mut cmd, vec![handle_name(a)])?;
                 let raw = cmd.params();
-                self.authorize_hierarchy(&mut auth, raw, provision)?;
+                let provision = self.authorize_hierarchy(&mut auth, raw, provision)?;
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 let mut r = Reader::new(&params);
                 let value = r.tpm2b::<MAX_DIGEST>().at(At::param(1))?;
                 let public = Tpm2b::<NvPublic>::read(&mut r).at(At::param(2))?.0;
                 r.finish().map_err(Rc::bare)?;
-                let platform = provision == HierarchyAuth::Platform;
-                self.persistent.nv.define(platform, value.get(), public)?;
+                self.persistent.nv.define(&provision, value.get(), public)?;
                 (None, Writer::new(), auth)
             }
             Cc::NvUndefineSpace => {
                 let [a, h] = cmd.handles()?;
-                let provision = provision_handle(a)?;
+                let provision = Provision::from_handle(a).ok_or(Fmt1::Value).at(At::handle(1))?;
                 let index = nv_index_handle(h, 2)?;
                 let index = self.nv_find(index, 2)?;
                 let names = vec![handle_name(a), self.nv_name(index)];
                 let mut auth = self.read_auth(&mut cmd, names)?;
                 let raw = cmd.params();
-                self.authorize_hierarchy(&mut auth, raw, provision)?;
+                let provision = self.authorize_hierarchy(&mut auth, raw, provision)?;
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 Reader::new(&params).finish().map_err(Rc::bare)?;
-                self.persistent.nv.undefine(provision == HierarchyAuth::Platform, index)?;
+                self.persistent.nv.undefine(&provision, index)?;
                 (None, Writer::new(), auth)
             }
-            Cc::NvWrite | Cc::NvExtend | Cc::NvRead => {
-                let [a, h] = cmd.handles()?;
-                // TPMI_RH_NV_AUTH, then TPMI_RH_NV_INDEX; then whether each is defined.
-                let by = match a {
-                    crate::handle::rh::OWNER => NvAuth::Owner,
-                    crate::handle::rh::PLATFORM => NvAuth::Platform,
-                    _ if a == h => NvAuth::Index,
-                    _ => NvAuth::OtherIndex,
-                };
-                let authorizer = match by {
-                    NvAuth::Owner | NvAuth::Platform => None,
-                    NvAuth::Index | NvAuth::OtherIndex => Some(nv_index_handle(a, 1)?),
-                };
-                let index = nv_index_handle(h, 2)?;
-                let authorizer = match authorizer {
-                    Some(i) => Some(self.nv_find(i, 1)?),
-                    None => None,
-                };
-                let index = self.nv_find(index, 2)?;
-                let names = vec![
-                    authorizer.map_or_else(|| handle_name(a), |i| self.nv_name(i)),
-                    self.nv_name(index),
-                ];
+            Cc::NvRead => {
+                let (access, names) = self.nv_access(cmd.handles()?)?;
                 let mut auth = self.read_auth(&mut cmd, names)?;
                 let raw = cmd.params();
-                let write = cc != Cc::NvRead;
-                match authorizer {
-                    Some(i) => {
-                        self.authorize_nv(&mut auth, raw, i, write)?;
-                    }
-                    None => {
-                        let h = if by == NvAuth::Owner {
-                            HierarchyAuth::Owner
-                        } else {
-                            HierarchyAuth::Platform
-                        };
-                        self.authorize_hierarchy(&mut auth, raw, h)?;
-                    }
-                }
+                let access = self.authorize_nv::<false>(&mut auth, raw, access)?;
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 let mut r = Reader::new(&params);
+                let size = r.u16().at(At::param(1))?;
+                let offset = r.u16().at(At::param(2))?;
+                r.finish().map_err(Rc::bare)?;
                 let mut out = Writer::new();
-                let orderly = match cc {
-                    Cc::NvRead => {
-                        let size = r.u16().at(At::param(1))?;
-                        let offset = r.u16().at(At::param(2))?;
-                        r.finish().map_err(Rc::bare)?;
-                        out.tpm2b(self.persistent.nv.read(by, index, size, offset)?);
-                        false
-                    }
-                    Cc::NvWrite => {
-                        let data = r.tpm2b::<{ nv::MAX_NV_BUFFER_SIZE }>().at(At::param(1))?;
-                        let offset = r.u16().at(At::param(2))?;
-                        r.finish().map_err(Rc::bare)?;
-                        self.persistent.nv.write(by, index, data.get(), offset)?
-                    }
-                    _ => {
-                        let data = r.tpm2b::<{ nv::MAX_NV_BUFFER_SIZE }>().at(At::param(1))?;
-                        r.finish().map_err(Rc::bare)?;
-                        self.persistent.nv.extend(by, index, data.get())?
-                    }
+                out.tpm2b(self.persistent.nv.read(&access, size, offset)?);
+                (None, out, auth)
+            }
+            Cc::NvWrite | Cc::NvExtend => {
+                let (access, names) = self.nv_access(cmd.handles()?)?;
+                let mut auth = self.read_auth(&mut cmd, names)?;
+                let raw = cmd.params();
+                let access = self.authorize_nv::<true>(&mut auth, raw, access)?;
+                let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
+                let mut r = Reader::new(&params);
+                let data = r.tpm2b::<{ nv::MAX_NV_BUFFER_SIZE }>().at(At::param(1))?;
+                let orderly = if cc == Cc::NvWrite {
+                    let offset = r.u16().at(At::param(2))?;
+                    r.finish().map_err(Rc::bare)?;
+                    self.persistent.nv.write(&access, data.get(), offset)?
+                } else {
+                    r.finish().map_err(Rc::bare)?;
+                    self.persistent.nv.extend(&access, data.get())?
                 };
                 // A write to an index kept in RAM makes the last orderly shutdown's saved state
                 // stale (`g_clearOrderly`).
                 if orderly {
                     self.persistent.orderly = None;
                 }
-                (None, out, auth)
+                (None, Writer::new(), auth)
             }
             Cc::NvReadPublic => {
                 let [h] = cmd.handles()?;
@@ -1257,30 +1200,32 @@ impl Tpm<Running> {
             // TPM2_DictionaryAttackLockReset: the lockout hierarchy clears the failure count.
             Cc::DictionaryAttackLockReset => {
                 let [h] = cmd.handles()?;
-                let lockout = lockout_handle(h)?;
+                let lockout =
+                    LockoutHierarchy::from_handle(h).ok_or(Fmt1::Value).at(At::handle(1))?;
                 let mut auth = self.read_auth(&mut cmd, vec![handle_name(h)])?;
                 let raw = cmd.params();
-                self.authorize_hierarchy(&mut auth, raw, lockout)?;
+                let lockout = self.authorize_hierarchy(&mut auth, raw, lockout)?;
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 Reader::new(&params).finish().map_err(Rc::bare)?;
-                self.lockout.reset();
+                self.lockout.reset(&lockout);
                 (None, Writer::new(), auth)
             }
             // TPM2_DictionaryAttackParameters: the lockout hierarchy sets the limit and the two
             // recovery times. The failure count is left as it is.
             Cc::DictionaryAttackParameters => {
                 let [h] = cmd.handles()?;
-                let lockout = lockout_handle(h)?;
+                let lockout =
+                    LockoutHierarchy::from_handle(h).ok_or(Fmt1::Value).at(At::handle(1))?;
                 let mut auth = self.read_auth(&mut cmd, vec![handle_name(h)])?;
                 let raw = cmd.params();
-                self.authorize_hierarchy(&mut auth, raw, lockout)?;
+                let lockout = self.authorize_hierarchy(&mut auth, raw, lockout)?;
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 let mut r = Reader::new(&params);
                 let max_tries = r.u32().at(At::param(1))?;
                 let recovery_time = r.u32().at(At::param(2))?;
                 let lockout_recovery = r.u32().at(At::param(3))?;
                 r.finish().map_err(Rc::bare)?;
-                self.lockout.set_parameters(max_tries, recovery_time, lockout_recovery);
+                self.lockout.set_parameters(&lockout, max_tries, recovery_time, lockout_recovery);
                 (None, Writer::new(), auth)
             }
             Cc::CreatePrimary => {
@@ -1437,19 +1382,17 @@ impl Tpm<Running> {
                 let item = self.object_handle(h, false, 1)?.expect("a TPMI_DH_OBJECT");
                 let mut auth = self.read_auth(&mut cmd, vec![self.name_of_object(Some(item))])?;
                 let raw = cmd.params();
-                let item = self.authorize_object(&mut auth, raw, item)?.entity();
+                let item = self.authorize_object(&mut auth, raw, item)?;
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 Reader::new(&params).finish().map_err(Rc::bare)?;
-                let o = self.object(item);
-                let SensitiveKind::KeyedHash(data) = &o.sensitive.kind else {
-                    return Err(Rc::Fmt1(Fmt1::Type, Some(At::handle(1))));
-                };
+                let o = self.unlock(&item);
+                let data = o.keyed_hash().ok_or(Fmt1::Type).at(At::handle(1))?;
                 let a = o.public.attributes;
                 if a.decrypt() || a.sign_encrypt() || a.restricted() {
                     return Err(Rc::Fmt1(Fmt1::Attributes, Some(At::handle(1))));
                 }
                 let mut out = Writer::new();
-                out.tpm2b(data.as_slice());
+                out.tpm2b(data);
                 (None, out, auth)
             }
             Cc::PolicyPcr
@@ -1510,7 +1453,7 @@ impl Tpm<Running> {
                 let key = self.object_handle(h, false, 1)?.expect("a TPMI_DH_OBJECT");
                 let mut auth = self.read_auth(&mut cmd, vec![self.name_of_object(Some(key))])?;
                 let raw = cmd.params();
-                let key = self.authorize_object(&mut auth, raw, key)?.entity();
+                let key = self.authorize_object(&mut auth, raw, key)?;
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 let mut r = Reader::new(&params);
                 let out = if cc == Cc::Sign {
@@ -1518,13 +1461,13 @@ impl Tpm<Running> {
                     let scheme = SigScheme::read(&mut r).at(At::param(2))?;
                     let ticket = HashCheckTicket::read(&mut r).at(At::param(3))?;
                     r.finish().map_err(Rc::bare)?;
-                    self.sign(platform, key, digest.as_slice(), scheme, ticket)?
+                    self.sign(platform, &key, digest.as_slice(), scheme, ticket)?
                 } else {
                     let c = Buf::<{ crypto::RSA_MODULUS_BYTES }>::read(&mut r).at(At::param(1))?;
                     let scheme = RsaDecryptScheme::read(&mut r).at(At::param(2))?;
                     let label = Data2b::read(&mut r).at(At::param(3))?;
                     r.finish().map_err(Rc::bare)?;
-                    self.rsa_decrypt(platform, key, c.as_slice(), scheme, label.as_slice())?
+                    self.rsa_decrypt(platform, &key, c.as_slice(), scheme, label.as_slice())?
                 };
                 (None, out, auth)
             }
@@ -1555,8 +1498,8 @@ impl Tpm<Running> {
                 let mut auth = self.read_auth(&mut cmd, vec![name])?;
                 let raw = cmd.params();
                 let target = match target {
-                    Ok(q) => Ok(self.authorize_sequence(&mut auth, raw, q)?.entity()),
-                    Err(l) => Err(self.authorize_object(&mut auth, raw, l)?.entity()),
+                    Ok(q) => Ok(self.authorize_sequence(&mut auth, raw, q)?),
+                    Err(l) => Err(self.authorize_object(&mut auth, raw, l)?),
                 };
                 let params = auth.finish(&self.stage.reset.sessions, raw, &mut self.lockout)?;
                 let mut r = Reader::new(&params);
@@ -1571,10 +1514,10 @@ impl Tpm<Running> {
                 let q = target.map_err(|_| Rc::Fmt1(Fmt1::Mode, Some(At::handle(1))))?;
                 let out = match hierarchy {
                     None => {
-                        self.stage.objects.sequence_mut(q).update(data.as_slice());
+                        self.stage.objects.sequence_mut(&q).update(data.as_slice());
                         Writer::new()
                     }
-                    Some(hierarchy) => self.sequence_complete(q, data.as_slice(), hierarchy)?,
+                    Some(hierarchy) => self.sequence_complete(&q, data.as_slice(), hierarchy)?,
                 };
                 (None, out, auth)
             }
@@ -1678,48 +1621,90 @@ impl Tpm<Running> {
         self.persistent.nv.get(i).public.name()
     }
 
-    /// An index's own authorization for a read or a write: its authValue where
-    /// `TPMA_NV_AUTHREAD` or `AUTHWRITE` allows it, its policy where `POLICYREAD` or
-    /// `POLICYWRITE` does, and dictionary-attack protection unless `TPMA_NV_NO_DA`.
-    fn authorize_nv(
+    /// The handles of `TPM2_NV_Read`, `TPM2_NV_Write` and `TPM2_NV_Extend`, a TPMI_RH_NV_AUTH and
+    /// then a TPMI_RH_NV_INDEX, as the access they ask for and their names: what each is, then
+    /// whether each is defined.
+    fn nv_access<const WRITE: bool>(
+        &self,
+        [a, h]: [u32; 2],
+    ) -> Result<(NvAccess<WRITE>, Vec<Name2b>), Rc> {
+        let provision = Provision::from_handle(a);
+        if provision.is_none() {
+            nv_index_handle(a, 1)?;
+        }
+        nv_index_handle(h, 2)?;
+        let (by, name) = match provision {
+            Some(p) => (NvAuth::Provision(p), handle_name(a)),
+            None => {
+                let i = self.nv_find(a, 1)?;
+                (NvAuth::Index(i), self.nv_name(i))
+            }
+        };
+        let index = self.nv_find(h, 2)?;
+        Ok((NvAccess { by, index }, vec![name, self.nv_name(index)]))
+    }
+
+    /// The authorization of an NV access: the owner's or the platform's, or an index's own. The
+    /// latter is its authValue where `TPMA_NV_AUTHREAD` or `AUTHWRITE` allows it, its policy where
+    /// `POLICYREAD` or `POLICYWRITE` does, and dictionary-attack protection unless
+    /// `TPMA_NV_NO_DA`.
+    fn authorize_nv<const WRITE: bool>(
         &mut self,
         auth: &mut Authorization,
         params: &[u8],
-        i: NvRef,
-        write: bool,
-    ) -> Result<Authorized<NvRef>, Rc> {
-        let index = self.persistent.nv.get(i);
-        let a = index.public.attributes;
-        let name = index.public.name();
-        let (value_available, policy_available) = if write {
-            (a.auth_write(), a.policy_write())
-        } else {
-            (a.auth_read(), a.policy_read())
-        };
-        let entity = EntityAuth {
-            name: name.as_slice(),
-            value: &index.auth,
-            policy: if policy_available { index.public.auth_policy.as_slice() } else { &[] },
-            da: if a.no_da() { Da::Exempt } else { Da::Protected },
-            value_available,
+        access: NvAccess<WRITE>,
+    ) -> Result<Authorized<NvAccess<WRITE>>, Rc> {
+        let name;
+        let entity = match access.by {
+            NvAuth::Provision(p) => {
+                let h = HierarchyAuth::from(p);
+                name = handle_name(h.handle());
+                EntityAuth {
+                    name: name.as_slice(),
+                    value: hierarchy_value(&self.persistent, &self.stage.platform_auth, h),
+                    policy: &[],
+                    da: hierarchy_da(h),
+                    value_available: true,
+                }
+            }
+            NvAuth::Index(i) => {
+                let index = self.persistent.nv.get(i);
+                let a = index.public.attributes;
+                name = index.public.name();
+                let (value_available, policy_available) = if WRITE {
+                    (a.auth_write(), a.policy_write())
+                } else {
+                    (a.auth_read(), a.policy_read())
+                };
+                let policy = index.public.auth_policy.as_slice();
+                EntityAuth {
+                    name: name.as_slice(),
+                    value: &index.auth,
+                    policy: if policy_available { policy } else { &[] },
+                    da: if a.no_da() { Da::Exempt } else { Da::Protected },
+                    value_available,
+                }
+            }
         };
         auth.authorize(
             &self.stage.reset.sessions,
             params,
-            i,
+            access,
             &entity,
             &mut self.lockout,
             self.stage.pcrs.counter(),
         )
     }
 
-    /// A hierarchy's authorization: its authValue, always available, and no policy.
-    fn authorize_hierarchy(
+    /// A hierarchy's authorization: its authValue, always available, and no policy. `role` is the
+    /// hierarchy as the command may name it.
+    fn authorize_hierarchy<H: Entity + Into<HierarchyAuth>>(
         &mut self,
         auth: &mut Authorization,
         params: &[u8],
-        h: HierarchyAuth,
-    ) -> Result<Authorized<HierarchyAuth>, Rc> {
+        role: H,
+    ) -> Result<Authorized<H>, Rc> {
+        let h = role.into();
         let name = handle_name(h.handle());
         let entity = EntityAuth {
             name: name.as_slice(),
@@ -1731,7 +1716,7 @@ impl Tpm<Running> {
         auth.authorize(
             &self.stage.reset.sessions,
             params,
-            h,
+            role,
             &entity,
             &mut self.lockout,
             self.stage.pcrs.counter(),
@@ -1745,10 +1730,11 @@ impl Tpm<Running> {
     /// `persistent`; a persistent one is removed.
     fn evict_control(
         &mut self,
-        provision: HierarchyAuth,
+        provision: Authorized<Provision>,
         target: Loaded,
         persistent: u32,
     ) -> Result<(), Rc> {
+        let platform = provision.entity() == Provision::Platform;
         let o = self.object(target);
         let evicted = target.is_persistent();
         // The NULL hierarchy's objects are the reference's `temporary` ones.
@@ -1760,14 +1746,11 @@ impl Tpm<Running> {
         }
         let platform_object = o.hierarchy == Hierarchy::Platform;
         let platform_range = persistent >= object::PLATFORM_PERSISTENT;
-        let wrong_hierarchy = match provision {
-            HierarchyAuth::Platform => !evicted && !platform_object,
-            _ => platform_object,
-        };
+        let wrong_hierarchy = if platform { !evicted && !platform_object } else { platform_object };
         if wrong_hierarchy {
             return Err(Rc::Fmt1(Fmt1::Hierarchy, Some(At::handle(2))));
         }
-        if !evicted && platform_range != (provision == HierarchyAuth::Platform) {
+        if !evicted && platform_range != platform {
             return Err(Rc::Fmt1(Fmt1::Range, Some(At::param(1))));
         }
         if evicted {
@@ -1792,6 +1775,10 @@ impl Tpm<Running> {
 
     fn object(&self, l: Loaded) -> &Object {
         object::get(&self.stage.objects, &self.persistent.evicted, l)
+    }
+
+    fn unlock(&self, l: &Authorized<Loaded>) -> Unlocked<'_> {
+        object::unlock(&self.stage.objects, &self.persistent.evicted, l)
     }
 
     /// Checks that an entity handle names something present; returns the object it names, if
@@ -1966,7 +1953,7 @@ impl Tpm<Running> {
         let o = object::get(&self.stage.objects, &self.persistent.evicted, l);
         let a = o.public.attributes;
         let name = o.name();
-        let value = AuthValue::from_slice(o.sensitive.auth.as_slice());
+        let value = o.auth_value();
         let entity = EntityAuth {
             name: name.as_slice(),
             value: &value,
@@ -1992,20 +1979,20 @@ impl Tpm<Running> {
         template: crate::types::Public,
         creation: Creation,
     ) -> Result<Writer, Rc> {
-        let p = self.object(parent.entity());
-        if !object::is_parent(p) {
+        let p = self.unlock(&parent);
+        if !object::is_parent(&p) {
             return Err(Rc::Fmt1(Fmt1::Type, Some(At::handle(1))));
         }
         if self.slots_full() {
             return Err(Warn::ObjectMemory.into());
         }
-        object::validate_template(&template, sensitive.data.as_slice().len(), Some(p))
+        object::validate_template(&template, sensitive.data.as_slice().len(), Some(&p))
             .at(At::param(2))?;
         let name_alg = template.name_alg;
         let mut seed = zeroize::Zeroizing::new([0u8; 32]);
         platform.fill_random(&mut seed[..]);
         let mut drbg = crypto::Drbg::new(&seed[..], b"Object Creation", &[]);
-        let child = object::create(p, template, sensitive, &mut drbg).map_err(|e| match e {
+        let child = object::create(&p, template, sensitive, &mut drbg).map_err(|e| match e {
             object::Unsupported::Range => Rc::Fmt1(Fmt1::Range, None),
             object::Unsupported::KeySize => Rc::Fmt1(Fmt1::KeySize, Some(At::param(1))),
         })?;
@@ -2013,7 +2000,7 @@ impl Tpm<Running> {
         platform.fill_random(&mut iv);
         let name = child.name();
         let mut out = Writer::new();
-        object::wrap(p, &child, iv).write(&mut out);
+        object::wrap(&p, &child, iv).write(&mut out);
         Tpm2b(&child.public).write(&mut out);
         let parent_name = p.name();
         self.write_creation(
@@ -2039,13 +2026,13 @@ impl Tpm<Running> {
         if private.as_slice().is_empty() {
             return Err(Rc::Fmt1(Fmt1::Size, Some(At::param(1))));
         }
-        let p = self.object(parent.entity());
-        if !object::is_parent(p) {
+        let p = self.unlock(&parent);
+        if !object::is_parent(&p) {
             return Err(Rc::Fmt1(Fmt1::Type, Some(At::handle(1))));
         }
         let name = public.name();
-        let sensitive = object::unwrap(p, &name, private.as_slice(), At::param(1))?;
-        let object = object::load(p, public, sensitive, At::param(1), At::param(2))?;
+        let sensitive = object::unwrap(&p, &name, private.as_slice(), At::param(1))?;
+        let object = object::load(&p, public, sensitive, At::param(1), At::param(2))?;
         let loaded = self.stage.objects.insert(object).expect("a free slot was checked");
         let mut out = Writer::new();
         name.write(&mut out);
@@ -2094,10 +2081,11 @@ impl Tpm<Running> {
     /// and the sequence flushed.
     fn sequence_complete(
         &mut self,
-        q: SequenceSlot,
+        q: &Authorized<SequenceSlot>,
         data: &[u8],
         hierarchy: Hierarchy,
     ) -> Result<Writer, Rc> {
+        let q = q.entity();
         let sequence::Kind::Hash { first_block, ticket_safe } = self.stage.objects.sequence(q).kind
         else {
             return Err(Rc::Fmt1(Fmt1::Mode, Some(At::handle(1))));
@@ -2259,12 +2247,12 @@ impl Tpm<Running> {
     fn sign(
         &self,
         platform: &mut impl Platform,
-        key: Loaded,
+        key: &Authorized<Loaded>,
         digest: &[u8],
         scheme: SigScheme,
         ticket: HashCheckTicket,
     ) -> Result<Writer, Rc> {
-        let o = self.object(key);
+        let o = self.unlock(key);
         let a = o.public.attributes;
         if !a.sign_encrypt() || matches!(o.public.kind, PublicKind::SymCipher(_)) {
             return Err(Rc::Fmt1(Fmt1::Key, Some(At::handle(1))));
@@ -2305,10 +2293,8 @@ impl Tpm<Running> {
                 out.tpm2b(&s);
             }
             crate::alg::id::HMAC => {
-                let SensitiveKind::KeyedHash(k) = &o.sensitive.kind else {
-                    unreachable!("HMAC is only selected for a keyed-hash key");
-                };
-                out.bytes(&crypto::hmac(hash, k.as_slice(), &[digest]));
+                let k = o.keyed_hash().expect("HMAC is only selected for a keyed-hash key");
+                out.bytes(&crypto::hmac(hash, k, &[digest]));
             }
             other => unreachable!("sign_scheme() selected {other:#x}"),
         }
@@ -2319,12 +2305,12 @@ impl Tpm<Running> {
     fn rsa_decrypt(
         &self,
         platform: &mut impl Platform,
-        key: Loaded,
+        key: &Authorized<Loaded>,
         c: &[u8],
         scheme: RsaDecryptScheme,
         label: &[u8],
     ) -> Result<Writer, Rc> {
-        let o = self.object(key);
+        let o = self.unlock(key);
         let PublicKind::Rsa(r) = &o.public.kind else {
             return Err(Rc::Fmt1(Fmt1::Key, Some(At::handle(1))));
         };
@@ -2393,31 +2379,9 @@ impl Tpm<Running> {
                 if !key.public.attributes.decrypt() {
                     return Err(Rc::Fmt1(Fmt1::Attributes, Some(At::handle(1))));
                 }
-                // CryptSecretDecrypt; any failure is TPM_RC_VALUE on the salt.
-                let salt = match &key.public.kind {
-                    PublicKind::Ecc(ecc) => ecc_salt(
-                        key.public.name_alg,
-                        &key.ecc().expect("an ECC object"),
-                        &ecc.unique,
-                        input.encrypted_salt.as_slice(),
-                    ),
-                    PublicKind::Rsa(r) => match r.parms.scheme {
-                        // The key's own scheme, OAEP over its nameAlg if it has none.
-                        RsaScheme::Null(()) | RsaScheme::Oaep(_) => key
-                            .rsa()
-                            .expect("an RSA object")
-                            .decrypt(
-                                &mut crypto::PlatformRng::seeded(platform),
-                                crypto::RsaDecrypt::Oaep(SECRET_LABEL),
-                                input.encrypted_salt.as_slice(),
-                            )
-                            .ok()
-                            .filter(|s| s.len() <= key.public.name_alg.size()),
-                        _ => None,
-                    },
-                    _ => unreachable!("checked above"),
-                };
-                salt.ok_or(Rc::Fmt1(Fmt1::Value, Some(At::param(2))))?
+                // Any failure is TPM_RC_VALUE on the salt.
+                key.decrypt_salt(platform, input.encrypted_salt.as_slice())
+                    .ok_or(Rc::Fmt1(Fmt1::Value, Some(At::param(2))))?
             }
             None => {
                 if !input.encrypted_salt.as_slice().is_empty() {
@@ -2431,7 +2395,7 @@ impl Tpm<Running> {
             (_, Some(l)) => {
                 let o = self.object(l);
                 let da = if o.public.attributes.no_da() { Da::Exempt } else { Da::Protected };
-                Some((o.name(), AuthValue::from_slice(o.sensitive.auth.as_slice()), da))
+                Some((o.name(), o.auth_value(), da))
             }
             (EntityHandle::Hierarchy(h), None) => {
                 let v = hierarchy_value(&self.persistent, &self.stage.platform_auth, h);
@@ -2601,30 +2565,6 @@ fn sign_scheme(kind: &PublicKind, asked: SigScheme) -> Option<(u16, Hash)> {
         (PublicKind::KeyedHash(_), SigScheme::Hmac(h)) => Some((id::HMAC, h)),
         _ => None,
     }
-}
-
-/// The salt of a session salted to an ECC key: the secret is a point `QeU`, and the salt is
-/// `KDFe(nameAlg, (d × QeU).x, "SECRET", QeU.x, key.x, digest bits)`. `None` for a secret that
-/// is not a well-formed point on the curve.
-fn ecc_salt(
-    name_alg: Hash,
-    key: &EccPrivate,
-    public: &EccPoint,
-    secret: &[u8],
-) -> Option<zeroize::Zeroizing<Vec<u8>>> {
-    let mut r = Reader::new(secret);
-    let point = EccPoint::read(&mut r).ok()?;
-    r.finish().ok()?;
-    let peer = EccPublicKey::from_coordinates(point.x.as_slice(), point.y.as_slice())?;
-    let z = key.ecdh(&peer);
-    Some(crypto::kdfe(
-        name_alg,
-        &z[..],
-        b"SECRET",
-        point.x.as_slice(),
-        public.x.as_slice(),
-        (name_alg.size() * 8) as u32,
-    ))
 }
 
 /// A `TPML_DIGEST_VALUES`: at most one digest per implemented hash.

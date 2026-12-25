@@ -67,6 +67,48 @@ impl HierarchyAuth {
     }
 }
 
+/// Who may define an NV index or make an object persistent (`TPMI_RH_PROVISION`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provision {
+    Owner,
+    Platform,
+}
+
+impl Provision {
+    pub const fn from_handle(h: u32) -> Option<Provision> {
+        match h {
+            rh::OWNER => Some(Provision::Owner),
+            rh::PLATFORM => Some(Provision::Platform),
+            _ => None,
+        }
+    }
+}
+
+impl From<Provision> for HierarchyAuth {
+    fn from(p: Provision) -> HierarchyAuth {
+        match p {
+            Provision::Owner => HierarchyAuth::Owner,
+            Provision::Platform => HierarchyAuth::Platform,
+        }
+    }
+}
+
+/// The lockout hierarchy, where a command takes no other (`TPMI_RH_LOCKOUT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockoutHierarchy;
+
+impl LockoutHierarchy {
+    pub const fn from_handle(h: u32) -> Option<LockoutHierarchy> {
+        if h == rh::LOCKOUT { Some(LockoutHierarchy) } else { None }
+    }
+}
+
+impl From<LockoutHierarchy> for HierarchyAuth {
+    fn from(_: LockoutHierarchy) -> HierarchyAuth {
+        HierarchyAuth::Lockout
+    }
+}
+
 /// The target of `TPM2_PCR_Extend` (`TPMI_DH_PCR+`): a PCR, or `TPM_RH_NULL`, for which the
 /// command does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

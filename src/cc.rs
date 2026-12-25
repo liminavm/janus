@@ -286,6 +286,65 @@ mod tests {
         }
     }
 
+    /// The handle area of every implemented command as Part 3 of the specification gives it, by
+    /// code: the handles, then those marked `@`, which need authorization. Written out from there
+    /// and not from [`Cc::attributes`], which with a command's own code could be wrong together.
+    #[test]
+    fn the_command_table_has_the_specifications_handles() {
+        const NO_HANDLES: [u32; 14] = [
+            0x143, // SelfTest
+            0x144, // Startup
+            0x145, // Shutdown
+            0x161, // ContextLoad
+            0x165, // FlushContext, whose handle is a parameter
+            0x178, // ECC_Parameters
+            0x17A, // GetCapability
+            0x17B, // GetRandom
+            0x17C, // GetTestResult
+            0x17D, // Hash
+            0x17E, // PCR_Read
+            0x181, // ReadClock
+            0x186, // HashSequenceStart
+            0x18A, // TestParms
+        ];
+        const HANDLES: [(u32, u8, u8); 28] = [
+            (0x120, 2, 1), // EvictControl: @auth, objectHandle
+            (0x122, 2, 1), // NV_UndefineSpace: @authHandle, nvIndex
+            (0x129, 1, 1), // HierarchyChangeAuth: @authHandle
+            (0x12A, 1, 1), // NV_DefineSpace: @authHandle
+            (0x131, 1, 1), // CreatePrimary: @primaryHandle
+            (0x136, 2, 1), // NV_Extend: @authHandle, nvIndex
+            (0x137, 2, 1), // NV_Write: @authHandle, nvIndex
+            (0x139, 1, 1), // DictionaryAttackLockReset: @lockHandle
+            (0x13A, 1, 1), // DictionaryAttackParameters: @lockHandle
+            (0x13E, 1, 1), // SequenceComplete: @sequenceHandle
+            (0x14E, 2, 1), // NV_Read: @authHandle, nvIndex
+            (0x153, 1, 1), // Create: @parentHandle
+            (0x157, 1, 1), // Load: @parentHandle
+            (0x159, 1, 1), // RSA_Decrypt: @keyHandle
+            (0x15C, 1, 1), // SequenceUpdate: @sequenceHandle
+            (0x15D, 1, 1), // Sign: @keyHandle
+            (0x15E, 1, 1), // Unseal: @itemHandle
+            (0x162, 1, 0), // ContextSave: saveHandle
+            (0x169, 1, 0), // NV_ReadPublic: nvIndex
+            (0x16B, 1, 0), // PolicyAuthValue: policySession
+            (0x16C, 1, 0), // PolicyCommandCode: policySession
+            (0x173, 1, 0), // ReadPublic: objectHandle
+            (0x176, 2, 0), // StartAuthSession: tpmKey, bind
+            (0x17F, 1, 0), // PolicyPCR: policySession
+            (0x180, 1, 0), // PolicyRestart: sessionHandle
+            (0x182, 1, 1), // PCR_Extend: @pcrHandle
+            (0x189, 1, 0), // PolicyGetDigest: policySession
+            (0x18C, 1, 0), // PolicyPassword: policySession
+        ];
+        let mut expected: Vec<_> = NO_HANDLES.iter().map(|c| (*c, 0, 0)).chain(HANDLES).collect();
+        expected.sort_unstable();
+        let table: Vec<_> = IMPLEMENTED
+            .map(|c| (c.code(), c.attributes().handles, c.attributes().auth_handles))
+            .to_vec();
+        assert_eq!(table, expected);
+    }
+
     #[test]
     fn tpma_cc_matches_the_reference() {
         // TPMA_CC_INITIALIZER(0x0182, 0, 1, 0, 0, 1, 0, 0, 0)

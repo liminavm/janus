@@ -50,7 +50,7 @@ pub enum SavedHandle {
     Object,
     /// A hash or event sequence object.
     Sequence,
-    /// An object with `stClear`, whose context also dies at TPM Restart.
+    /// An object with `stClear`, or under one, whose context also dies at TPM Restart.
     StClear,
     Session(u32),
 }

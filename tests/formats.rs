@@ -11,7 +11,7 @@
 //! new bytes in an old file: raise the version in `src/state.rs`, teach the decoder to read
 //! both, then
 //! `cargo test --test formats -- --ignored writes_the_current_formats_files`, which never
-//! replaces a file.
+//! replaces a file, and name them in the first test.
 
 use janus::{Janus, Locality, Platform, SelfTests};
 use std::path::PathBuf;
@@ -128,6 +128,17 @@ fn session(kind: u8) -> Vec<u8> {
 const PCR_READ: &str = "8001000000140000017e00000001000b03010001";
 const CLOCK: &str = "80010000000a00000181";
 
+/// A key made and loaded under `parent`, by its handle.
+fn child(tpm: &mut Janus<Counter>, parent: u32, template: &str) -> u32 {
+    let params = [&[0, 4, 0, 0, 0, 0][..], &tpm2b(&hex(template)), &[0; 6]].concat();
+    let made = ok(tpm, &command(0x153, &[parent], Some(b""), &params));
+    let private = 2 + usize::from(u16::from_be_bytes([made[14], made[15]]));
+    let public = &made[14 + private..];
+    let public = 2 + usize::from(u16::from_be_bytes([public[0], public[1]]));
+    let blobs = &made[14..14 + private + public];
+    u32_at(&ok(tpm, &command(0x157, &[parent], Some(b""), blobs)), 10)
+}
+
 /// A TPM with something of every kind in it, and the commands that use it: an owner password, a
 /// written NV index, a persistent RSA key, extended PCRs, a storage key, a key under it, a
 /// running hash sequence, a loaded HMAC session, and saved contexts of a key and a policy session.
@@ -152,13 +163,7 @@ fn furnished() -> (Janus<Counter>, Vec<Vec<u8>>) {
     ok(&mut tpm, &command(0x165, &[], None, &rsa.to_be_bytes()));
 
     let parent = u32_at(&ok(&mut tpm, &primary(b"owner", OWNER, STORAGE)), 10);
-    let params = [&[0, 4, 0, 0, 0, 0][..], &tpm2b(&hex(SIGNING)), &[0; 6]].concat();
-    let made = ok(&mut tpm, &command(0x153, &[parent], Some(b""), &params));
-    let private = 2 + usize::from(u16::from_be_bytes([made[14], made[15]]));
-    let public = &made[14 + private..];
-    let public = 2 + usize::from(u16::from_be_bytes([public[0], public[1]]));
-    let blobs = &made[14..14 + private + public];
-    let key = u32_at(&ok(&mut tpm, &command(0x157, &[parent], Some(b""), blobs)), 10);
+    let key = child(&mut tpm, parent, SIGNING);
     let key_context = ok(&mut tpm, &context_save(key))[10..].to_vec();
     // TPM2_HashSequenceStart, SHA-256, with a password; then some data.
     let start = [&tpm2b(b"seq")[..], &[0, 0x0B]].concat();
@@ -240,6 +245,22 @@ fn situations() -> Vec<Situation> {
     tpm.execute(Locality::ZERO, &startup(false));
     let uses = vec![command(0x17C, &[], None, &[]), hex(CLOCK), startup(false)];
     all.push(Situation { name: "failed", saved: tpm.snapshot().to_vec(), uses });
+
+    // Keys under a parent with stClear, which they go with: EvictControl refuses each.
+    let mut tpm = Janus::manufacture(Counter::new());
+    tpm.init();
+    ok(&mut tpm, &startup(false));
+    let st_clear = STORAGE.replacen("00030472", "00030476", 1);
+    let parent = u32_at(&ok(&mut tpm, &primary(b"", OWNER, &st_clear)), 10);
+    let middle = child(&mut tpm, parent, STORAGE);
+    let key = child(&mut tpm, middle, SIGNING);
+    let to = PERSISTENT.to_be_bytes();
+    let mut uses: Vec<_> = [parent, middle, key]
+        .iter()
+        .map(|h| command(0x120, &[OWNER, *h], Some(b""), &to))
+        .collect();
+    uses.extend([sign(key, 0x18), context_save(key)]);
+    all.push(Situation { name: "under-st-clear", saved: tpm.snapshot().to_vec(), uses });
     all
 }
 
@@ -281,14 +302,18 @@ fn every_format_ever_written_still_loads_and_answers_the_same() {
         }
         seen.push(name);
     }
-    for v1 in [
+    for written in [
         "snapshot-v1-running.txt",
         "snapshot-v1-waiting.txt",
         "snapshot-v1-failed.txt",
         "state-v1-power-loss.txt",
         "state-v1-shut-down.txt",
+        "snapshot-v2-running.txt",
+        "snapshot-v2-waiting.txt",
+        "snapshot-v2-failed.txt",
+        "snapshot-v2-under-st-clear.txt",
     ] {
-        assert!(seen.iter().any(|n| n == v1), "{v1} is gone");
+        assert!(seen.iter().any(|n| n == written), "{written} is gone");
     }
 }
 

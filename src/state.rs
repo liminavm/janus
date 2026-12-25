@@ -8,17 +8,20 @@
 //! digest catches a truncated or damaged file; it is not a MAC, and the file is no more secret
 //! or authentic than the host keeps it. The body is [`crate::Janus::state`]'s to define.
 
+use core::ops::RangeInclusive;
 use sha2::Digest as _;
 use zeroize::Zeroizing;
 
 /// The first bytes of every state file.
 const MAGIC: [u8; 8] = *b"janusTPM";
-/// The body's format. A change to it is a new version, and an older one stays readable.
-pub const VERSION: u16 = 1;
-/// The first bytes of every snapshot, and its body's format. A snapshot lives as long as one
-/// suspend, but a build that cannot read one still has to say so rather than misread it.
+/// The body's formats this build reads, the last being the one it writes. A change to the body is a
+/// new version, and every older one stays readable: `tests/formats.rs` holds files of each.
+const VERSIONS: RangeInclusive<u16> = 1..=1;
+/// The first bytes of every snapshot, and its body's formats, likewise: a machine suspended by one
+/// build is resumed by a later one. From version 2 an object says whether it goes with an `stClear`
+/// parent.
 const SNAPSHOT_MAGIC: [u8; 8] = *b"janusSNP";
-const SNAPSHOT_VERSION: u16 = 1;
+const SNAPSHOT_VERSIONS: RangeInclusive<u16> = 1..=2;
 const HEADER: usize = MAGIC.len() + 2;
 const DIGEST: usize = 32;
 
@@ -54,22 +57,22 @@ impl std::error::Error for StateError {}
 
 /// `body` in a frame.
 pub fn frame(body: &[u8]) -> Zeroizing<Vec<u8>> {
-    frame_as(MAGIC, VERSION, body)
+    frame_as(MAGIC, *VERSIONS.end(), body)
 }
 
-/// The body `bytes` frames.
-pub fn unframe(bytes: &[u8]) -> Result<&[u8], StateError> {
-    unframe_as(MAGIC, VERSION, bytes)
+/// The body `bytes` frames, and its format's version, one this build reads.
+pub fn unframe(bytes: &[u8]) -> Result<(u16, &[u8]), StateError> {
+    unframe_as(MAGIC, VERSIONS, bytes)
 }
 
 /// `body` in a snapshot's frame.
 pub fn frame_snapshot(body: &[u8]) -> Zeroizing<Vec<u8>> {
-    frame_as(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, body)
+    frame_as(SNAPSHOT_MAGIC, *SNAPSHOT_VERSIONS.end(), body)
 }
 
-/// The body a snapshot's frame holds.
-pub fn unframe_snapshot(bytes: &[u8]) -> Result<&[u8], StateError> {
-    unframe_as(SNAPSHOT_MAGIC, SNAPSHOT_VERSION, bytes)
+/// The body a snapshot's frame holds, and its format's version, likewise.
+pub fn unframe_snapshot(bytes: &[u8]) -> Result<(u16, &[u8]), StateError> {
+    unframe_as(SNAPSHOT_MAGIC, SNAPSHOT_VERSIONS, bytes)
 }
 
 fn frame_as(magic: [u8; 8], version: u16, body: &[u8]) -> Zeroizing<Vec<u8>> {
@@ -82,16 +85,20 @@ fn frame_as(magic: [u8; 8], version: u16, body: &[u8]) -> Zeroizing<Vec<u8>> {
     out
 }
 
-fn unframe_as(magic: [u8; 8], version: u16, bytes: &[u8]) -> Result<&[u8], StateError> {
+fn unframe_as(
+    magic: [u8; 8],
+    versions: RangeInclusive<u16>,
+    bytes: &[u8],
+) -> Result<(u16, &[u8]), StateError> {
     let (framed, digest) = split(magic, bytes)?;
     if sha2::Sha256::digest(framed)[..] != digest[..] {
         return Err(StateError::Damaged);
     }
-    let found = u16::from_be_bytes([framed[MAGIC.len()], framed[MAGIC.len() + 1]]);
-    if found != version {
-        return Err(StateError::Version(found));
+    let version = u16::from_be_bytes([framed[MAGIC.len()], framed[MAGIC.len() + 1]]);
+    if !versions.contains(&version) {
+        return Err(StateError::Version(version));
     }
-    Ok(&framed[HEADER..])
+    Ok((version, &framed[HEADER..]))
 }
 
 /// A frame with `magic`, as what its digest covers and the digest: no shorter than a header and
@@ -113,7 +120,9 @@ mod tests {
     #[test]
     fn a_frame_gives_back_its_body() {
         for body in [&b""[..], b"x", &[7; 300]] {
-            assert_eq!(unframe(&frame(body)), Ok(body));
+            assert_eq!(unframe(&frame(body)), Ok((*VERSIONS.end(), body)));
+            let snapshot = frame_snapshot(body);
+            assert_eq!(unframe_snapshot(&snapshot), Ok((*SNAPSHOT_VERSIONS.end(), body)));
         }
     }
 
@@ -133,13 +142,14 @@ mod tests {
             bad[i] ^= 1;
             assert_eq!(unframe(&bad), Err(StateError::Damaged), "byte {i}");
         }
-        // A good digest over a version this build does not know.
-        let mut other = MAGIC.to_vec();
-        other.extend_from_slice(&2u16.to_be_bytes());
-        other.extend_from_slice(b"body");
-        let digest = sha2::Sha256::digest(&other);
-        other.extend_from_slice(&digest);
-        assert_eq!(unframe(&other), Err(StateError::Version(2)));
+        // A good digest over a version this build does not know, on either side of those it does.
+        for v in [0, VERSIONS.end() + 1] {
+            assert_eq!(unframe(&frame_as(MAGIC, v, b"body")), Err(StateError::Version(v)));
+        }
+        for v in [0, SNAPSHOT_VERSIONS.end() + 1] {
+            let framed = frame_as(SNAPSHOT_MAGIC, v, b"body");
+            assert_eq!(unframe_snapshot(&framed), Err(StateError::Version(v)));
+        }
     }
 
     struct Zero;
@@ -160,7 +170,7 @@ mod tests {
         assert_eq!(restore(b""), Some(StateError::Invalid));
         assert_eq!(restore(&[0; 400]), Some(StateError::Invalid));
         let good = crate::Janus::manufacture(Zero).state();
-        let body = unframe(&good).unwrap();
+        let (_, body) = unframe(&good).unwrap();
         assert_eq!(restore(body), None);
         assert_eq!(restore(&[body, &[0]].concat()), Some(StateError::Invalid));
         assert_eq!(restore(&body[..body.len() - 1]), Some(StateError::Invalid));

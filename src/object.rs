@@ -63,7 +63,8 @@ impl Unmarshal for Sensitive {
     }
 }
 
-/// A loaded object. Its marshalled form is also what a saved context of it carries.
+/// A loaded object. Its marshalled form is what a saved context, the state file and a snapshot
+/// carry, but for `dies_at_clear`, which each of them says, or implies, in its own way.
 pub struct Object {
     pub public: Public,
     pub sensitive: Sensitive,
@@ -73,6 +74,10 @@ pub struct Object {
     /// `H(parent's qualified name || name)`: the object's place in its hierarchy, which its own
     /// public area cannot say, so it is fixed when the object is created or loaded.
     pub qualified_name: Name2b,
+    /// It goes at the next Startup(CLEAR): `stClear` is set in it or in an object above it (the
+    /// reference's `attributes.stClear`, `ObjectSetLoadedAttributes`). Its own public area cannot
+    /// say the second either.
+    pub dies_at_clear: bool,
 }
 
 impl Marshal for Object {
@@ -104,7 +109,9 @@ impl Unmarshal for Object {
         }
         let hierarchy = Hierarchy::read(r)?;
         let qualified_name = Name2b::read(r)?;
-        Ok(Object { public, sensitive, hierarchy, qualified_name })
+        // What its holder knows of its parents is the holder's to add.
+        let dies_at_clear = public.attributes.st_clear();
+        Ok(Object { public, sensitive, hierarchy, qualified_name, dies_at_clear })
     }
 }
 
@@ -333,7 +340,10 @@ pub fn create(
     sensitive: SensitiveCreate,
     drbg: &mut Drbg,
 ) -> Result<Object, Unsupported> {
-    generate(template, sensitive, drbg, parent.hierarchy, parent.qualified_name.as_slice())
+    let qualified_name = parent.qualified_name.as_slice();
+    let mut o = generate(template, sensitive, drbg, parent.hierarchy, qualified_name)?;
+    o.dies_at_clear |= parent.dies_at_clear;
+    Ok(o)
 }
 
 fn generate(
@@ -410,6 +420,7 @@ fn generate(
         sensitive: Sensitive { auth, seed: seed_secret, kind },
         hierarchy,
         qualified_name,
+        dies_at_clear: a.st_clear(),
     })
 }
 
@@ -563,7 +574,8 @@ pub fn load(
     }
     let qualified_name =
         qualified_name(public.name_alg, parent.qualified_name.as_slice(), &public.name());
-    Ok(Object { public, sensitive, hierarchy: parent.hierarchy, qualified_name })
+    let dies_at_clear = a.st_clear() || parent.dies_at_clear;
+    Ok(Object { public, sensitive, hierarchy: parent.hierarchy, qualified_name, dies_at_clear })
 }
 
 /// The key an RSA public area and the prime in its sensitive area make, if they make one. An
@@ -819,16 +831,17 @@ impl Objects {
     }
 }
 
-/// In a snapshot: each slot in order, 0 when free, 1 and the object for a key or sealed data, 2
-/// and the sequence for a hash sequence.
-impl Marshal for Objects {
-    fn write(&self, w: &mut Writer) {
+/// In a snapshot: each slot in order, 0 when free, 1 and the object for a key or sealed data, with
+/// whether it goes at the next Startup(CLEAR), 2 and the sequence for a hash sequence.
+impl Objects {
+    pub fn write(&self, w: &mut Writer) {
         for slot in &self.slots {
             match slot {
                 None => w.u8(0),
                 Some(Occupant::Key(o)) => {
                     w.u8(1);
                     o.write(w);
+                    o.dies_at_clear.write(w);
                 }
                 Some(Occupant::Sequence(s)) => {
                     w.u8(2);
@@ -837,15 +850,25 @@ impl Marshal for Objects {
             }
         }
     }
-}
 
-impl Unmarshal for Objects {
-    fn read(r: &mut Reader<'_>) -> Result<Self, Fmt1> {
+    /// From a snapshot in format `version`. Version 1 did not say which objects go with an
+    /// `stClear` parent, so from there only those that say so themselves do.
+    pub fn read(r: &mut Reader<'_>, version: u16) -> Result<Self, Fmt1> {
         let mut objects = Objects::default();
         for slot in &mut objects.slots {
             *slot = match r.u8()? {
                 0 => None,
-                1 => Some(Occupant::Key(Box::new(Object::read(r)?))),
+                1 => {
+                    let mut o = Object::read(r)?;
+                    if version >= 2 {
+                        let own = o.dies_at_clear;
+                        o.dies_at_clear = bool::read(r)?;
+                        if own && !o.dies_at_clear {
+                            return Err(Fmt1::Value);
+                        }
+                    }
+                    Some(Occupant::Key(Box::new(o)))
+                }
                 2 => Some(Occupant::Sequence(Box::new(HashSequence::read(r)?))),
                 _ => return Err(Fmt1::Value),
             };
@@ -902,6 +925,44 @@ mod tests {
         read_prefix::<Public>(&hex("0023000b00030472000000060080004300100003001000000000"))
             .unwrap()
             .0
+    }
+
+    /// A snapshot says of each object whether it goes at the next Startup(CLEAR), and may not
+    /// deny it of one that says so itself. Version 1 said nothing.
+    #[test]
+    fn a_snapshots_objects_say_whether_they_die_at_clear() {
+        for own in [false, true] {
+            // KERNEL_TEMPLATE's attributes, the second time with stClear.
+            let mut w = Writer::new();
+            kernel_template().write(&mut w);
+            let mut bytes = w.into_vec();
+            bytes[7] |= if own { 4 } else { 0 };
+            let template = Public::read(&mut Reader::new(&bytes)).unwrap();
+            let o =
+                create_primary(&[1; 32], Hierarchy::Owner, template, empty_sensitive()).unwrap();
+            assert_eq!(o.dies_at_clear, own);
+            let mut objects = Objects::default();
+            objects.insert(o).unwrap();
+            let mut w = Writer::new();
+            objects.write(&mut w);
+            // The object, its flag, then two free slots.
+            let v2 = w.into_vec();
+            let flag = v2.len() - 3;
+            assert_eq!(v2[flag], u8::from(own));
+            let read = |bytes: &[u8], version| {
+                let mut r = Reader::new(bytes);
+                let objects = Objects::read(&mut r, version)?;
+                r.finish()?;
+                let Some(Occupant::Key(o)) = &objects.slots[0] else { unreachable!() };
+                Ok::<bool, Fmt1>(o.dies_at_clear)
+            };
+            let with = |b: u8| [&v2[..flag], &[b], &v2[flag + 1..]].concat();
+            assert_eq!(read(&with(0), 2), if own { Err(Fmt1::Value) } else { Ok(false) });
+            assert_eq!(read(&with(1), 2), Ok(true));
+            assert!(read(&with(2), 2).is_err());
+            let v1 = [&v2[..flag], &v2[flag + 1..]].concat();
+            assert_eq!(read(&v1, 1), Ok(own));
+        }
     }
 
     fn empty_sensitive() -> SensitiveCreate {

@@ -1265,6 +1265,49 @@ fn evict_control_refuses_in_the_reference_order() {
     assert_eq!(rc(&tpm.execute(Locality::ZERO, &load)), 0);
 }
 
+/// A key loaded under an stClear parent goes when the parent does, at the next Startup(CLEAR),
+/// whatever its own attributes say (`ObjectSetLoadedAttributes`): TPM2_EvictControl refuses it,
+/// and its saved context does not load after a Restart. So does a key under that one. It stays so
+/// through a saved context and a snapshot.
+#[test]
+fn a_key_under_an_st_clear_parent_does_not_outlive_it() {
+    let (mut tpm, platform) = started();
+    // KERNEL_TEMPLATE with stClear.
+    let st_clear = KERNEL_TEMPLATE.replacen("00030472", "00030476", 1);
+    let parent = primary(&mut tpm, RH_OWNER, &st_clear).0;
+    let child_key = child(&mut tpm, parent, KERNEL_TEMPLATE).0;
+    let grandchild = child(&mut tpm, child_key, ECC_KEY_TEMPLATE).0;
+    // TPM_RC_ATTRIBUTES on the second handle.
+    const REFUSED: u32 = 0x282;
+    let refused = |tpm: &mut Janus<Recorder>, h: u32, when: &str| {
+        assert_eq!(evict(tpm, RH_OWNER, h, SRK), REFUSED, "{when}: {h:#x}");
+    };
+    let mut contexts = Vec::new();
+    for h in [parent, child_key, grandchild] {
+        refused(&mut tpm, h, "as loaded");
+        let saved = tpm.execute(Locality::ZERO, &command(0x8001, 0x162, &[h], None, &[]));
+        assert_eq!(rc(&saved), 0);
+        assert_eq!(u32_at(&saved, 18), 0x8000_0002, "savedHandle of {h:#x}");
+        contexts.push(saved[10..].to_vec());
+    }
+    let load = |tpm: &mut Janus<Recorder>, context: &[u8]| {
+        rc(&tpm.execute(Locality::ZERO, &command(0x8001, 0x161, &[], None, context)))
+    };
+    flush(&mut tpm, grandchild);
+    assert_eq!(load(&mut tpm, &contexts[2]), 0);
+    refused(&mut tpm, grandchild, "back from its context");
+
+    let mut tpm = Janus::resume(platform, &tpm.snapshot()).unwrap();
+    for h in [parent, child_key, grandchild] {
+        refused(&mut tpm, h, "back from a snapshot");
+    }
+    power_cycle(&mut tpm, true, false);
+    for c in &contexts {
+        // TPM_RC_INTEGRITY on the first parameter.
+        assert_eq!(load(&mut tpm, c), 0x1DF);
+    }
+}
+
 /// A password session whose password is `pw`, as an authorization area.
 fn pw_auth(pw: &[u8]) -> Vec<u8> {
     [&RS_PW.to_be_bytes()[..], &[0, 0, 0], &tpm2b(pw)].concat()

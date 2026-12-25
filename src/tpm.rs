@@ -284,8 +284,8 @@ fn read_carried(r: &mut Reader<'_>, shut_with_state: bool) -> Result<Option<Box<
     }
 }
 
-/// What [`Janus::snapshot`] wrote, with the clock readings re-based on `now`.
-fn read_lifecycle(r: &mut Reader<'_>, now: u64) -> Result<Lifecycle, Fmt1> {
+/// What [`Janus::snapshot`] wrote in format `version`, with the clock readings re-based on `now`.
+fn read_lifecycle(r: &mut Reader<'_>, version: u16, now: u64) -> Result<Lifecycle, Fmt1> {
     let stage = r.u8()?;
     let secrets = PersistentSecrets::read(r)?;
     let owner_auth = AuthValue::read(r)?;
@@ -331,7 +331,7 @@ fn read_lifecycle(r: &mut Reader<'_>, now: u64) -> Result<Lifecycle, Fmt1> {
             let pcrs = Pcrs::load(r)?;
             let platform_auth = Box::new(AuthValue::read(r)?);
             let reset = read_reset(r)?;
-            let objects = Objects::read(r)?;
+            let objects = Objects::read(r, version)?;
             let stage = Running { pcrs, platform_auth, reset, objects, borrowed: Cell::new(0) };
             Lifecycle::Running(Box::new(Tpm { persistent, clocks, lockout, to_test, stage }))
         }
@@ -462,7 +462,8 @@ impl<P: Platform> Janus<P> {
 
     /// The TPM [`Janus::state`] saved, as after `_TPM_Init`: waiting for `TPM2_Startup`.
     pub fn restore(mut platform: P, state: &[u8]) -> Result<Self, StateError> {
-        let body = state::unframe(state)?;
+        // One version so far, so there is nothing to choose by it.
+        let (_version, body) = state::unframe(state)?;
         let invalid = |_| StateError::Invalid;
         let mut r = Reader::new(body);
         let secrets = PersistentSecrets::read(&mut r).map_err(invalid)?;
@@ -558,10 +559,10 @@ impl<P: Platform> Janus<P> {
     /// sessions, with `Clock` and `Time` going on from where they were however `platform`'s
     /// clock reads now.
     pub fn resume(mut platform: P, snapshot: &[u8]) -> Result<Self, StateError> {
-        let body = state::unframe_snapshot(snapshot)?;
+        let (version, body) = state::unframe_snapshot(snapshot)?;
         let mut r = Reader::new(body);
         let now = platform.now_ms();
-        let lifecycle = read_lifecycle(&mut r, now).map_err(|_| StateError::Invalid)?;
+        let lifecycle = read_lifecycle(&mut r, version, now).map_err(|_| StateError::Invalid)?;
         r.finish().map_err(|_| StateError::Invalid)?;
         Ok(Janus { platform, lifecycle: Some(lifecycle) })
     }
@@ -1751,7 +1752,7 @@ impl Tpm<Running> {
         let o = self.object(target);
         let evicted = target.is_persistent();
         // The NULL hierarchy's objects are the reference's `temporary` ones.
-        if o.hierarchy == Hierarchy::Null || o.public.attributes.st_clear() {
+        if o.hierarchy == Hierarchy::Null || o.dies_at_clear {
             return Err(Rc::Fmt1(Fmt1::Attributes, Some(At::handle(2))));
         }
         if evicted && target.handle() != persistent {
@@ -2474,11 +2475,8 @@ impl Tpm<Running> {
                 self.stage.reset.object_sequence = sequence;
                 if let Some(l) = self.stage.objects.find(h) {
                     let o = self.object(l);
-                    let saved_handle = if o.public.attributes.st_clear() {
-                        SavedHandle::StClear
-                    } else {
-                        SavedHandle::Object
-                    };
+                    let saved_handle =
+                        if o.dies_at_clear { SavedHandle::StClear } else { SavedHandle::Object };
                     let blob = context::seal(
                         self.secrets().proof(o.hierarchy),
                         &self.epoch(),
@@ -2532,7 +2530,8 @@ impl Tpm<Running> {
         let epoch = self.epoch();
         match context.saved_handle {
             SavedHandle::Object | SavedHandle::StClear => {
-                let o: Object = context::open(proof, &epoch, &context).at(at)?;
+                let mut o: Object = context::open(proof, &epoch, &context).at(at)?;
+                o.dies_at_clear |= context.saved_handle == SavedHandle::StClear;
                 let l = self.stage.objects.insert(o).ok_or(Warn::ObjectMemory)?;
                 Ok(l.handle())
             }

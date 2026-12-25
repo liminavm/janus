@@ -232,21 +232,24 @@ pub fn join_input(records: &[u8], body: &[u8]) -> Vec<u8> {
     [&len.to_be_bytes()[..], records, body].concat()
 }
 
+/// The format this build saves a snapshot in; it reads every one from 1.
+pub const SNAPSHOT_VERSION: u16 = 2;
+
 /// A state file around `body`: the magic, format 1, the body and its SHA-256, as janus frames
 /// it, so the `state` target reaches the body's decoder rather than the digest check.
 pub fn state_file(body: &[u8]) -> Vec<u8> {
-    framed(b"janusTPM", body)
+    framed(b"janusTPM", 1, body)
 }
 
-/// A snapshot around `body`, likewise, for the `snapshot` target.
-pub fn snapshot_file(body: &[u8]) -> Vec<u8> {
-    framed(b"janusSNP", body)
+/// A snapshot around `body` in format `version`, likewise, for the `snapshot` target.
+pub fn snapshot_file(version: u16, body: &[u8]) -> Vec<u8> {
+    framed(b"janusSNP", version, body)
 }
 
-fn framed(magic: &[u8; 8], body: &[u8]) -> Vec<u8> {
+fn framed(magic: &[u8; 8], version: u16, body: &[u8]) -> Vec<u8> {
     use sha2::Digest as _;
     let mut v = magic.to_vec();
-    v.extend_from_slice(&1u16.to_be_bytes());
+    v.extend_from_slice(&version.to_be_bytes());
     v.extend_from_slice(body);
     let digest = sha2::Sha256::digest(&v);
     v.extend_from_slice(&digest);
